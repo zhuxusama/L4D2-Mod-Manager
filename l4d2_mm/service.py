@@ -48,9 +48,12 @@ from l4d2_mm.core.vault import VaultManager, is_l4d2_running
 from l4d2_mm.core.vdf_parser import decode_text_bytes
 from l4d2_mm.core.vpk_reader import VPKArchive
 from l4d2_mm.core.workshop import (
+    assemble_collection_payload,
     download_preview_thumbnail,
     download_workshop_vpk,
+    extract_workshop_id,
     fetch_collection_details,
+    fetch_collection_manifest,
     fetch_published_file_details,
     lookup_workshop_item,
 )
@@ -785,8 +788,106 @@ class ModManagerService:
         item["mod_key"] = local["mod_key"] if local else ""
         return item
 
-    def fetch_workshop_collection(self, url_or_id: str) -> dict[str, Any]:
-        col = fetch_collection_details(url_or_id)
+    def fetch_workshop_collection(
+        self, url_or_id: str, mode: str = "incremental"
+    ) -> dict[str, Any]:
+        """Load a Steam Workshop Collection with 3 modes:
+        - 'cache': instant 0-network load from local SQLite cache (falls back to 'incremental' on miss)
+        - 'incremental' (default): 1 lightweight manifest call + fetch ONLY new/uncached child IDs,
+          returning exact diff (added_count / dropped_count / is_new flags)
+        - 'full': force re-fetch all items concurrently to refresh stats/descriptions/removed status
+        """
+        t0 = time.perf_counter()
+        col_id = extract_workshop_id(url_or_id)
+        if not col_id:
+            raise ValueError("无法识别合集 ID，请粘贴有效的 Steam 创意工坊合集链接或数字 ID。")
+
+        prev_cache = self.db.get_collection_cache(col_id)
+        prev_child_ids = {str(c["id"]) for c in (prev_cache["children"] if prev_cache else [])}
+
+        # Mode 1: Instant cache reopen (zero network calls)
+        if mode == "cache" and prev_cache:
+            children = prev_cache["children"]
+            child_ids = [str(c["id"]) for c in children]
+            cached_map = self.db.get_workshop_cache_map(child_ids)
+            if len(cached_map) >= max(1, int(len(child_ids) * 0.9)):
+                col = assemble_collection_payload(col_id, prev_cache, children, cached_map)
+                col["sync_info"] = {
+                    "mode": "cache",
+                    "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+                    "fetched_from_net": 0,
+                    "hit_from_cache": len(cached_map),
+                    "added_count": 0,
+                    "dropped_count": 0,
+                    "cached_at": prev_cache["fetched_at"],
+                }
+                return self._finalize_collection_result(col)
+
+        # Mode 2 & 3: Fetch live manifest (1 fast API call, ~0.3s even for 558 items)
+        col_id, children = fetch_collection_manifest(col_id)
+        child_ids = [c["id"] for c in children]
+        child_type_map = {c["id"]: int(c.get("filetype") or 0) for c in children}
+        new_child_set = set(child_ids)
+
+        added_ids = (new_child_set - prev_child_ids) if prev_cache else set()
+        dropped_count = len(prev_child_ids - new_child_set) if prev_cache else 0
+
+        if mode == "full":
+            cached_map: dict[str, dict[str, Any]] = {}
+            missing_ids = [col_id] + child_ids
+        else:
+            cached_map = self.db.get_workshop_cache_map([col_id] + child_ids)
+            missing_ids = []
+            # Refresh header if never cached
+            if col_id not in cached_map or not cached_map[col_id].get("ws_title"):
+                missing_ids.append(col_id)
+            for cid in child_ids:
+                c_meta = cached_map.get(cid)
+                if c_meta is None:
+                    missing_ids.append(cid)
+                elif (
+                    c_meta.get("ws_status") == "ok"
+                    and child_type_map.get(cid, 0) != 2
+                    and not c_meta.get("ws_file_url")
+                ):
+                    # Backfill missing ws_file_url for records cached before upgrade
+                    missing_ids.append(cid)
+
+        fetched_count = 0
+        if missing_ids:
+            fetched_items = fetch_published_file_details(missing_ids, include_removed=True)
+            fetched_count = len(fetched_items)
+            if fetched_items:
+                self.db.upsert_workshop_items(fetched_items)
+                for it in fetched_items:
+                    cached_map[it["workshop_id"]] = it
+
+        col_meta = cached_map.get(col_id) or (prev_cache or {})
+        col = assemble_collection_payload(
+            col_id, col_meta, children, cached_map, added_ids=added_ids
+        )
+
+        # Persist updated collection manifest snapshot for future instant open & incremental diff
+        self.db.save_collection_cache(
+            collection_id=col_id,
+            title=col["title"],
+            description=col["description"],
+            preview_url=col["preview_url"],
+            children=children,
+        )
+
+        col["sync_info"] = {
+            "mode": "full" if mode == "full" else "incremental",
+            "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+            "fetched_from_net": fetched_count,
+            "hit_from_cache": max(0, len(child_ids) - max(0, fetched_count - (1 if col_id in missing_ids else 0))),
+            "added_count": len(added_ids),
+            "dropped_count": dropped_count,
+            "cached_at": time.time(),
+        }
+        return self._finalize_collection_result(col)
+
+    def _finalize_collection_result(self, col: dict[str, Any]) -> dict[str, Any]:
         state = self.get_full_state()
         by_ws = {m["workshop_id"]: m for m in state["mods"] if m["workshop_id"]}
         installed_count = 0
@@ -827,6 +928,7 @@ class ModManagerService:
         recents = list(self.db.get_setting("recent_collections", []) or [])
         recents = [r for r in recents if str(r.get("collection_id")) != str(collection_id)]
         self.db.set_settings({"recent_collections": recents})
+        self.db.delete_collection_cache(collection_id)
         return recents
 
     def get_download_status(self) -> dict[str, Any]:
@@ -957,13 +1059,30 @@ class ModManagerService:
                         )
 
                 try:
-                    res = download_workshop_vpk(
-                        meta,
-                        addons_dir=addons_dir,
-                        thumbs_dir=self.thumbs_dir,
-                        cancel_event=self._dl_cancel,
-                        progress_cb=_on_prog,
-                    )
+                    try:
+                        res = download_workshop_vpk(
+                            meta,
+                            addons_dir=addons_dir,
+                            thumbs_dir=self.thumbs_dir,
+                            cancel_event=self._dl_cancel,
+                            progress_cb=_on_prog,
+                        )
+                    except Exception as first_err:
+                        if isinstance(first_err, InterruptedError):
+                            raise
+                        # Refresh file_url once from Steam API in case cached URL changed
+                        refreshed = fetch_published_file_details([meta["workshop_id"]], include_removed=False)
+                        if refreshed and refreshed[0].get("ws_file_url") and refreshed[0]["ws_file_url"] != meta.get("file_url"):
+                            meta["file_url"] = refreshed[0]["ws_file_url"]
+                            res = download_workshop_vpk(
+                                meta,
+                                addons_dir=addons_dir,
+                                thumbs_dir=self.thumbs_dir,
+                                cancel_event=self._dl_cancel,
+                                progress_cb=_on_prog,
+                            )
+                        else:
+                            raise
                     with self._dl_lock:
                         it = self._dl_state["items"][idx]
                         it["status"] = "done"

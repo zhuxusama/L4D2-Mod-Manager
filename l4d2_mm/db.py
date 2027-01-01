@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS workshop_cache (
     ws_author TEXT NOT NULL DEFAULT '',
     ws_author_id TEXT NOT NULL DEFAULT '',
     ws_preview_url TEXT NOT NULL DEFAULT '',
+    ws_file_url TEXT NOT NULL DEFAULT '',
     ws_thumb_file TEXT NOT NULL DEFAULT '',
     ws_description TEXT NOT NULL DEFAULT '',
     ws_tags_json TEXT NOT NULL DEFAULT '[]',
@@ -103,6 +104,15 @@ CREATE TABLE IF NOT EXISTS workshop_cache (
     ws_subscriptions INTEGER NOT NULL DEFAULT 0,
     ws_favorited INTEGER NOT NULL DEFAULT 0,
     ws_views INTEGER NOT NULL DEFAULT 0,
+    fetched_at REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS collection_cache (
+    collection_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    preview_url TEXT NOT NULL DEFAULT '',
+    children_json TEXT NOT NULL DEFAULT '[]',
     fetched_at REAL NOT NULL DEFAULT 0
 );
 
@@ -158,6 +168,7 @@ class Database:
                 for r in self._conn.execute("PRAGMA table_info(workshop_cache)").fetchall()
             }
             for col_name, col_def in (
+                ("ws_file_url", "TEXT NOT NULL DEFAULT ''"),
                 ("ws_status", "TEXT NOT NULL DEFAULT 'ok'"),
                 ("ws_subscriptions", "INTEGER NOT NULL DEFAULT 0"),
                 ("ws_favorited", "INTEGER NOT NULL DEFAULT 0"),
@@ -571,16 +582,17 @@ class Database:
                     self._conn.execute(
                         """
                         INSERT INTO workshop_cache(
-                            workshop_id, ws_title, ws_author, ws_author_id, ws_preview_url,
+                            workshop_id, ws_title, ws_author, ws_author_id, ws_preview_url, ws_file_url,
                             ws_thumb_file, ws_description, ws_tags_json, ws_children_json,
                             ws_updated_at, ws_file_size, ws_status, ws_subscriptions,
                             ws_favorited, ws_views, fetched_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(workshop_id) DO UPDATE SET
                             ws_title = CASE WHEN excluded.ws_title != '' THEN excluded.ws_title ELSE workshop_cache.ws_title END,
                             ws_author = CASE WHEN excluded.ws_author != '' THEN excluded.ws_author ELSE workshop_cache.ws_author END,
                             ws_author_id = CASE WHEN excluded.ws_author_id != '' THEN excluded.ws_author_id ELSE workshop_cache.ws_author_id END,
                             ws_preview_url = CASE WHEN excluded.ws_preview_url != '' THEN excluded.ws_preview_url ELSE workshop_cache.ws_preview_url END,
+                            ws_file_url = CASE WHEN excluded.ws_file_url != '' THEN excluded.ws_file_url ELSE workshop_cache.ws_file_url END,
                             ws_thumb_file = CASE WHEN excluded.ws_thumb_file != '' THEN excluded.ws_thumb_file ELSE workshop_cache.ws_thumb_file END,
                             ws_description = CASE WHEN excluded.ws_description != '' THEN excluded.ws_description ELSE workshop_cache.ws_description END,
                             ws_tags_json = CASE WHEN excluded.ws_status = 'ok' THEN excluded.ws_tags_json ELSE workshop_cache.ws_tags_json END,
@@ -599,6 +611,7 @@ class Database:
                             str(it.get("ws_author") or ""),
                             str(it.get("ws_author_id") or ""),
                             str(it.get("ws_preview_url") or ""),
+                            str(it.get("ws_file_url") or it.get("file_url") or ""),
                             str(it.get("ws_thumb_file") or ""),
                             str(it.get("ws_description") or ""),
                             json.dumps(it.get("ws_tags") or [], ensure_ascii=False),
@@ -612,6 +625,99 @@ class Database:
                             now,
                         ),
                     )
+
+    def get_workshop_cache_map(self, workshop_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Batch fetch cached Steam Workshop item metadata by ID."""
+        clean = [str(w).strip() for w in workshop_ids if str(w).strip()]
+        if not clean:
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        with self._lock:
+            for i in range(0, len(clean), 400):
+                chunk = clean[i : i + 400]
+                ph = ", ".join(["?"] * len(chunk))
+                rows = self._conn.execute(
+                    f"SELECT * FROM workshop_cache WHERE workshop_id IN ({ph})", chunk
+                ).fetchall()
+                for r in rows:
+                    out[r["workshop_id"]] = {
+                        "workshop_id": r["workshop_id"],
+                        "ws_title": r["ws_title"],
+                        "ws_author": r["ws_author"],
+                        "ws_author_id": r["ws_author_id"],
+                        "ws_preview_url": r["ws_preview_url"],
+                        "ws_file_url": r["ws_file_url"],
+                        "ws_thumb_file": r["ws_thumb_file"],
+                        "ws_description": r["ws_description"],
+                        "ws_tags": _loads_safe(r["ws_tags_json"], []),
+                        "ws_children": _loads_safe(r["ws_children_json"], []),
+                        "ws_updated_at": int(r["ws_updated_at"] or 0),
+                        "ws_file_size": int(r["ws_file_size"] or 0),
+                        "ws_status": r["ws_status"] or "ok",
+                        "ws_subscriptions": int(r["ws_subscriptions"] or 0),
+                        "ws_favorited": int(r["ws_favorited"] or 0),
+                        "ws_views": int(r["ws_views"] or 0),
+                        "fetched_at": float(r["fetched_at"] or 0),
+                    }
+        return out
+
+    # ------------------------------------------------------------------
+    # Collection Cache (for instant reopen & incremental diff refresh)
+    # ------------------------------------------------------------------
+    def get_collection_cache(self, collection_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM collection_cache WHERE collection_id = ?", (str(collection_id),)
+            ).fetchone()
+        if not r:
+            return None
+        return {
+            "collection_id": r["collection_id"],
+            "title": r["title"],
+            "description": r["description"],
+            "preview_url": r["preview_url"],
+            "children": _loads_safe(r["children_json"], []),
+            "fetched_at": float(r["fetched_at"] or 0),
+        }
+
+    def save_collection_cache(
+        self,
+        collection_id: str,
+        title: str,
+        description: str,
+        preview_url: str,
+        children: list[dict[str, Any]],
+    ) -> None:
+        now = time.time()
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO collection_cache(collection_id, title, description, preview_url, children_json, fetched_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(collection_id) DO UPDATE SET
+                        title = excluded.title,
+                        description = excluded.description,
+                        preview_url = excluded.preview_url,
+                        children_json = excluded.children_json,
+                        fetched_at = excluded.fetched_at
+                    """,
+                    (
+                        str(collection_id),
+                        title,
+                        description,
+                        preview_url,
+                        json.dumps(children, ensure_ascii=False),
+                        now,
+                    ),
+                )
+
+    def delete_collection_cache(self, collection_id: str) -> None:
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM collection_cache WHERE collection_id = ?", (str(collection_id),)
+                )
 
     # ------------------------------------------------------------------
     # Profiles

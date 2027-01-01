@@ -180,8 +180,8 @@ def download_preview_thumbnail(preview_url: str, workshop_id: str, thumbs_dir: P
         return ""
 
 
-def fetch_collection_details(url_or_id: str, timeout: float = 20.0) -> dict[str, Any]:
-    """Fetch a Steam Workshop Collection's title, nested sub-collections, and all child mod metadata."""
+def fetch_collection_manifest(url_or_id: str, timeout: float = 15.0) -> tuple[str, list[dict[str, Any]]]:
+    """Lightweight single-call Steam API fetch returning ONLY (collection_id, ordered children)."""
     col_id = extract_workshop_id(url_or_id)
     if not col_id:
         raise ValueError("无法识别合集 ID，请粘贴有效的 Steam 创意工坊合集链接或数字 ID。")
@@ -197,28 +197,36 @@ def fetch_collection_details(url_or_id: str, timeout: float = 20.0) -> dict[str,
 
     col = collections[0]
     raw_children = [
-        c for c in (col.get("children") or [])
+        {
+            "id": str(c["publishedfileid"]),
+            "sortorder": int(c.get("sortorder") or 0),
+            "filetype": int(c.get("filetype") or 0),
+        }
+        for c in (col.get("children") or [])
         if isinstance(c, dict) and c.get("publishedfileid")
     ]
-    raw_children.sort(key=lambda c: int(c.get("sortorder") or 0))
-    child_ids = [str(c["publishedfileid"]) for c in raw_children]
-    child_type_map = {str(c["publishedfileid"]): int(c.get("filetype") or 0) for c in raw_children}
+    raw_children.sort(key=lambda c: c["sortorder"])
+    return col_id, raw_children
 
-    # Fetch collection header + all children concurrently
-    all_details = fetch_published_file_details(
-        [col_id] + child_ids, timeout=timeout, include_removed=True
-    )
-    by_id = {d["workshop_id"]: d for d in all_details}
-    col_meta = by_id.get(col_id, {})
 
+def assemble_collection_payload(
+    col_id: str,
+    col_meta: dict[str, Any],
+    children: list[dict[str, Any]],
+    details_by_id: dict[str, dict[str, Any]],
+    added_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Build structured collection response from manifest + cached/fetched metadata map."""
+    added_set = added_ids or set()
     items: list[dict[str, Any]] = []
     sub_collections: list[dict[str, Any]] = []
     removed_count = 0
     tag_counts: dict[str, int] = {}
 
-    for order_idx, cid in enumerate(child_ids, start=1):
-        meta = by_id.get(cid)
-        ftype = child_type_map.get(cid, 0)
+    for order_idx, child in enumerate(children, start=1):
+        cid = str(child["id"])
+        ftype = int(child.get("filetype") or 0)
+        meta = details_by_id.get(cid)
         if not meta or meta.get("ws_status") == "removed":
             removed_count += 1
             continue
@@ -227,10 +235,11 @@ def fetch_collection_details(url_or_id: str, timeout: float = 20.0) -> dict[str,
             sub_collections.append(
                 {
                     "collection_id": cid,
-                    "title": meta["ws_title"] or f"Sub-Collection #{cid}",
+                    "title": meta.get("ws_title") or f"Sub-Collection #{cid}",
                     "preview_url": meta.get("ws_preview_url") or "",
                     "url": f"https://steamcommunity.com/sharedfiles/filedetails/?id={cid}",
                     "steam_uri": f"steam://url/CommunityFilePage/{cid}",
+                    "is_new": cid in added_set,
                 }
             )
             continue
@@ -239,20 +248,22 @@ def fetch_collection_details(url_or_id: str, timeout: float = 20.0) -> dict[str,
         for t in tags:
             tag_counts[t] = tag_counts.get(t, 0) + 1
 
+        f_url = meta.get("ws_file_url") or ""
         items.append(
             {
                 "order": order_idx,
                 "workshop_id": cid,
-                "title": meta["ws_title"] or f"Workshop #{cid}",
+                "title": meta.get("ws_title") or f"Workshop #{cid}",
                 "preview_url": meta.get("ws_preview_url") or "",
-                "file_url": meta.get("ws_file_url") or "",
-                "can_direct_download": bool(meta.get("ws_file_url")),
+                "file_url": f_url,
+                "can_direct_download": bool(f_url),
                 "file_size": int(meta.get("ws_file_size") or 0),
                 "subscriptions": int(meta.get("ws_subscriptions") or 0),
                 "favorited": int(meta.get("ws_favorited") or 0),
                 "updated_at": int(meta.get("ws_updated_at") or 0),
                 "description": meta.get("ws_description") or "",
                 "tags": tags,
+                "is_new": cid in added_set,
                 "url": f"https://steamcommunity.com/sharedfiles/filedetails/?id={cid}",
                 "steam_uri": f"steam://url/CommunityFilePage/{cid}",
             }
@@ -265,18 +276,29 @@ def fetch_collection_details(url_or_id: str, timeout: float = 20.0) -> dict[str,
 
     return {
         "collection_id": col_id,
-        "title": col_meta.get("ws_title") or f"Workshop Collection #{col_id}",
-        "description": col_meta.get("ws_description") or "",
-        "preview_url": col_meta.get("ws_preview_url") or "",
+        "title": col_meta.get("ws_title") or col_meta.get("title") or f"Workshop Collection #{col_id}",
+        "description": col_meta.get("ws_description") or col_meta.get("description") or "",
+        "preview_url": col_meta.get("ws_preview_url") or col_meta.get("preview_url") or "",
         "url": f"https://steamcommunity.com/sharedfiles/filedetails/?id={col_id}",
         "steam_uri": f"steam://url/CommunityFilePage/{col_id}",
-        "raw_child_count": len(child_ids),
+        "raw_child_count": len(children),
         "item_count": len(items),
         "removed_count": removed_count,
         "sub_collections": sub_collections,
         "tags": top_tags,
         "items": items,
     }
+
+
+def fetch_collection_details(url_or_id: str, timeout: float = 20.0) -> dict[str, Any]:
+    """Full uncached fetch of a Steam Workshop Collection's title and all child mod metadata."""
+    col_id, children = fetch_collection_manifest(url_or_id, timeout=timeout)
+    child_ids = [c["id"] for c in children]
+    all_details = fetch_published_file_details(
+        [col_id] + child_ids, timeout=timeout, include_removed=True
+    )
+    by_id = {d["workshop_id"]: d for d in all_details}
+    return assemble_collection_payload(col_id, by_id.get(col_id, {}), children, by_id)
 
 
 def download_workshop_vpk(

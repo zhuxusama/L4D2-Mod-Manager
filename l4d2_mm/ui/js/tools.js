@@ -133,7 +133,7 @@ function renderCollectionBrowserTab(ctx, host) {
   `;
 
   const input = host.querySelector("#ws-col-input");
-  const loadCollection = async (urlOrId, { pushParent = false } = {}) => {
+  const loadCollection = async (urlOrId, { pushParent = false, mode = "incremental" } = {}) => {
     const val = String(urlOrId || "").trim();
     if (!val) return;
     if (pushParent && wsUi.collection) {
@@ -142,13 +142,19 @@ function renderCollectionBrowserTab(ctx, host) {
         title: wsUi.collection.title,
       });
     }
-    setLoading(true, "正在并发解析 Steam 创意工坊合集（大合集约 3~5 秒）...");
+    const loadingMsg =
+      mode === "cache"
+        ? "正在读取本地合集缓存..."
+        : mode === "full"
+        ? "正在强制全量刷新合集所有项（更新订阅数/简介/下架状态）..."
+        : "正在增量核对合集目录（已有项秒读缓存，仅拉取新增项）...";
+    setLoading(true, loadingMsg);
     try {
-      const data = await callApi("fetch_workshop_collection", [val]);
+      const data = await callApi("fetch_workshop_collection", [val, mode]);
       wsUi.collection = data;
       wsUi.search = "";
       wsUi.tagFilter = "all";
-      wsUi.statusFilter = "all";
+      wsUi.statusFilter = (data.sync_info && data.sync_info.added_count > 0) ? "new" : "all";
       wsUi.sortBy = "order";
       wsUi.pageLimit = 48;
       wsUi.showAllTags = false;
@@ -157,7 +163,18 @@ function renderCollectionBrowserTab(ctx, host) {
         ctx.state.settings.recent_collections = data.recent_collections;
       }
       renderWorkshopView(ctx);
-      showToast(`已解析「${data.title}」：共 ${data.item_count} 个有效 Mod`);
+      const si = data.sync_info || {};
+      if (si.mode === "cache") {
+        showToast(`秒开本地缓存「${data.title}」（${data.item_count} 项，${si.elapsed_ms}ms），可点「增量刷新」核对新增`);
+      } else if (si.added_count > 0 || si.dropped_count > 0) {
+        showToast(
+          `增量刷新完成（${si.elapsed_ms}ms）：🆕 新增 ${si.added_count} 项${si.dropped_count ? `，移除 ${si.dropped_count} 项` : ""}（缓存命中 ${si.hit_from_cache}）`
+        );
+      } else {
+        showToast(
+          `${si.mode === "full" ? "全量" : "增量"}同步「${data.title}」完成（${si.elapsed_ms}ms · 缓存命中 ${si.hit_from_cache} / 联网拉取 ${si.fetched_from_net}）`
+        );
+      }
     } catch (err) {
       showToast(err.message, "error");
     } finally {
@@ -167,12 +184,12 @@ function renderCollectionBrowserTab(ctx, host) {
 
   host.querySelector("#ws-col-fetch-btn").addEventListener("click", () => {
     wsUi.parentStack = [];
-    loadCollection(input.value);
+    loadCollection(input.value, { mode: "incremental" });
   });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       wsUi.parentStack = [];
-      loadCollection(input.value);
+      loadCollection(input.value, { mode: "incremental" });
     }
   });
 
@@ -190,7 +207,8 @@ function renderCollectionBrowserTab(ctx, host) {
         return;
       }
       wsUi.parentStack = [];
-      loadCollection(chip.dataset.loadCol);
+      // Instant local cache reopen; user can click "增量刷新" anytime to check for new additions
+      loadCollection(chip.dataset.loadCol, { mode: "cache" });
     });
   });
 
@@ -211,6 +229,7 @@ function getFilteredCollectionItems() {
   let list = (col.items || []).filter((it) => {
     if (wsUi.statusFilter === "missing" && it.installed) return false;
     if (wsUi.statusFilter === "installed" && !it.installed) return false;
+    if (wsUi.statusFilter === "new" && !it.is_new) return false;
     if (wsUi.tagFilter !== "all" && !(it.tags || []).includes(wsUi.tagFilter)) return false;
     if (q) {
       const hay = `${it.title} ${it.workshop_id} ${(it.tags || []).join(" ")}`.toLowerCase();
@@ -256,6 +275,8 @@ function renderCollectionBody(ctx, host, loadCollection) {
   const tagsShown = wsUi.showAllTags ? allTags : allTags.slice(0, 16);
   const subs = col.sub_collections || [];
   const parentTop = wsUi.parentStack.length > 0 ? wsUi.parentStack[wsUi.parentStack.length - 1] : null;
+  const si = col.sync_info || {};
+  const newItemCount = (col.items || []).filter((x) => x.is_new).length;
 
   host.innerHTML = `
     <!-- Collection Overview Header -->
@@ -266,17 +287,21 @@ function renderCollectionBody(ctx, host, loadCollection) {
           <div style="min-width:0;">
             ${parentTop ? `<button id="col-back-parent" class="btn btn-ghost btn-xs" style="margin-bottom:4px;">← 返回上级合集：${esc(parentTop.title)}</button>` : ""}
             <div style="font-size:15.5px;font-weight:700;">${esc(col.title)}</div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center;">
               <span class="pill pill-ws">可用 ${col.item_count} 项</span>
               <span class="pill pill-ok">本地已装 ${col.installed_count}</span>
               <span class="pill pill-cat">未装 ${col.missing_count}</span>
-              ${col.removed_count > 0 ? `<span class="pill pill-warn">已自动屏蔽 ${col.removed_count} 个失效死链</span>` : ""}
+              ${newItemCount > 0 ? `<span class="pill pill-bundle">🆕 本次新增 ${newItemCount}</span>` : ""}
+              ${col.removed_count > 0 ? `<span class="pill pill-warn">已屏蔽 ${col.removed_count} 死链</span>` : ""}
+              ${si.cached_at ? `<span class="muted" style="font-size:11px;">· ${si.mode === "cache" ? "本地缓存" : si.mode === "full" ? "全量同步" : "增量同步"} (${si.elapsed_ms ?? 0}ms · ${formatTime(si.cached_at)})</span>` : ""}
             </div>
           </div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button id="col-save-prof" class="btn btn-secondary btn-sm" ${col.installed_count === 0 ? "disabled" : ""}>💾 已装项存为预设</button>
-          <button id="col-open-steam" class="btn btn-blue btn-sm">🎮 Steam 打开合集</button>
+          <button id="col-inc-refresh" class="btn btn-primary btn-sm" title="只核对合集目录变化，已有项直接读本地缓存，秒查作者是否新增 Mod">↻ 增量刷新</button>
+          <button id="col-full-refresh" class="btn btn-ghost btn-sm" title="强制重新拉取全合集所有项的最新订阅数、简介与下架状态">🔄 全量刷新</button>
+          <button id="col-save-prof" class="btn btn-secondary btn-sm" ${col.installed_count === 0 ? "disabled" : ""}>💾 存为预设</button>
+          <button id="col-open-steam" class="btn btn-blue btn-sm">🎮 Steam 打开</button>
           <button id="col-open-web" class="btn btn-ghost btn-sm">网页 ↗</button>
         </div>
       </div>
@@ -299,6 +324,7 @@ function renderCollectionBody(ctx, host, loadCollection) {
             <button class="seg-btn ${wsUi.statusFilter === "all" ? "active" : ""}" data-cstat="all">全部 (${col.item_count})</button>
             <button class="seg-btn ${wsUi.statusFilter === "missing" ? "active" : ""}" data-cstat="missing">未安装 (${col.missing_count})</button>
             <button class="seg-btn ${wsUi.statusFilter === "installed" ? "active" : ""}" data-cstat="installed">已安装 (${col.installed_count})</button>
+            ${newItemCount > 0 ? `<button class="seg-btn ${wsUi.statusFilter === "new" ? "active" : ""}" data-cstat="new">🆕 新增 (${newItemCount})</button>` : ""}
           </div>
           <select id="col-sort-sel" class="select-input">
             <option value="order" ${wsUi.sortBy === "order" ? "selected" : ""}>合集原顺序</option>
@@ -342,9 +368,15 @@ function renderCollectionBody(ctx, host, loadCollection) {
   if (backBtn) {
     backBtn.addEventListener("click", () => {
       const prev = wsUi.parentStack.pop();
-      if (prev) loadCollection(prev.collection_id, { pushParent: false });
+      if (prev) loadCollection(prev.collection_id, { pushParent: false, mode: "cache" });
     });
   }
+  host.querySelector("#col-inc-refresh").addEventListener("click", () => {
+    loadCollection(col.collection_id, { pushParent: false, mode: "incremental" });
+  });
+  host.querySelector("#col-full-refresh").addEventListener("click", () => {
+    loadCollection(col.collection_id, { pushParent: false, mode: "full" });
+  });
   host.querySelector("#col-open-steam").addEventListener("click", () => callApi("open_url", [col.steam_uri]));
   host.querySelector("#col-open-web").addEventListener("click", () => callApi("open_url", [col.url]));
   host.querySelector("#col-save-prof").addEventListener("click", async () => {
@@ -483,6 +515,7 @@ function renderCollectionCard(it) {
         <input type="checkbox" class="card-check" ${isSel ? "checked" : ""} />
         <span class="col-size-pill">${formatBytes(it.file_size)}</span>
         <div class="card-badges-overlay">
+          ${it.is_new ? `<span class="pill pill-bundle">🆕 新增</span>` : ""}
           ${it.installed ? `<span class="pill pill-ok">✓ 已安装</span>` : ""}
           ${topTags.map((t) => `<span class="pill pill-ws">${esc(t)}</span>`).join("")}
         </div>
