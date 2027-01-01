@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+import threading
+import time
 from typing import Any
 
 from l4d2_mm import __version__
@@ -46,6 +49,7 @@ from l4d2_mm.core.vdf_parser import decode_text_bytes
 from l4d2_mm.core.vpk_reader import VPKArchive
 from l4d2_mm.core.workshop import (
     download_preview_thumbnail,
+    download_workshop_vpk,
     fetch_collection_details,
     fetch_published_file_details,
     lookup_workshop_item,
@@ -71,6 +75,22 @@ class ModManagerService:
         self.classifier = ModClassifier()
         self.slots = SlotRegistry()
         self.scanner = ModScanner(self.db, self.classifier, self.thumbs_dir)
+        self._dl_lock = threading.Lock()
+        self._dl_cancel = threading.Event()
+        self._dl_state: dict[str, Any] = {
+            "running": False,
+            "cancelled": False,
+            "total": 0,
+            "completed": 0,
+            "failed": 0,
+            "total_bytes": 0,
+            "downloaded_bytes": 0,
+            "started_at": 0.0,
+            "finished_at": 0.0,
+            "auto_enable": False,
+            "items": [],
+            "needs_refresh": False,
+        }
 
     def close(self) -> None:
         self.db.close()
@@ -777,13 +797,254 @@ class ModManagerService:
                 item["installed"] = True
                 item["enabled"] = local["enabled"]
                 item["mod_key"] = local["mod_key"]
+                item["local_source"] = local["source"]
             else:
                 item["installed"] = False
                 item["enabled"] = False
                 item["mod_key"] = ""
+                item["local_source"] = ""
         col["installed_count"] = installed_count
         col["missing_count"] = col["item_count"] - installed_count
+
+        # Save to recent collections history (max 12)
+        recents = list(self.db.get_setting("recent_collections", []) or [])
+        recents = [r for r in recents if str(r.get("collection_id")) != str(col["collection_id"])]
+        recents.insert(
+            0,
+            {
+                "collection_id": col["collection_id"],
+                "title": col["title"],
+                "item_count": col["item_count"],
+                "preview_url": col.get("preview_url") or "",
+                "visited_at": int(time.time()),
+            },
+        )
+        self.db.set_settings({"recent_collections": recents[:12]})
+        col["recent_collections"] = recents[:12]
         return col
+
+    def remove_recent_collection(self, collection_id: str) -> list[dict[str, Any]]:
+        recents = list(self.db.get_setting("recent_collections", []) or [])
+        recents = [r for r in recents if str(r.get("collection_id")) != str(collection_id)]
+        self.db.set_settings({"recent_collections": recents})
+        return recents
+
+    def get_download_status(self) -> dict[str, Any]:
+        with self._dl_lock:
+            snap = {
+                **self._dl_state,
+                "items": [dict(x) for x in self._dl_state["items"]],
+            }
+            needs_refresh = bool(self._dl_state.get("needs_refresh"))
+            if needs_refresh and not self._dl_state["running"]:
+                self._dl_state["needs_refresh"] = False
+        if needs_refresh and not snap["running"]:
+            snap["state"] = self.get_full_state()
+        return snap
+
+    def cancel_workshop_download(self) -> dict[str, Any]:
+        self._dl_cancel.set()
+        with self._dl_lock:
+            self._dl_state["cancelled"] = True
+        return self.get_download_status()
+
+    def start_workshop_download(
+        self,
+        items: list[dict[str, Any]],
+        auto_enable: bool = False,
+    ) -> dict[str, Any]:
+        """Start background concurrent download of selected Workshop VPK items into addons/ws_<id>.vpk."""
+        l4d2_dir, _ = self._ensure_paths()
+        if not l4d2_dir or not l4d2_dir.is_dir():
+            raise ValueError("请先在设置中配置 Left 4 Dead 2 游戏目录。")
+        if not items:
+            raise ValueError("请先勾选至少 1 个要下载的 Mod。")
+
+        with self._dl_lock:
+            if self._dl_state["running"]:
+                raise RuntimeError("当前已有下载任务在进行中，请等待完成或先取消。")
+
+        # Deduplicate & fill missing metadata via Steam API if caller passed only workshop_ids
+        clean_items: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        need_meta_ids: list[str] = []
+        for raw in items:
+            wid = str(raw.get("workshop_id") or "").strip()
+            if not wid.isdigit() or wid in seen_ids:
+                continue
+            seen_ids.add(wid)
+            entry = dict(raw)
+            entry["workshop_id"] = wid
+            if not entry.get("file_url") and not entry.get("ws_file_url"):
+                need_meta_ids.append(wid)
+            clean_items.append(entry)
+
+        if need_meta_ids:
+            fetched = fetch_published_file_details(need_meta_ids, include_removed=False)
+            by_id = {d["workshop_id"]: d for d in fetched}
+            for entry in clean_items:
+                m = by_id.get(entry["workshop_id"])
+                if m:
+                    entry.setdefault("title", m["ws_title"])
+                    entry["file_url"] = m.get("ws_file_url") or ""
+                    entry["preview_url"] = m.get("ws_preview_url") or entry.get("preview_url") or ""
+                    entry["file_size"] = m.get("ws_file_size") or entry.get("file_size") or 0
+                    entry["description"] = m.get("ws_description") or entry.get("description") or ""
+                    entry["tags"] = m.get("ws_tags") or entry.get("tags") or []
+                    entry["subscriptions"] = m.get("ws_subscriptions") or entry.get("subscriptions") or 0
+                    entry["favorited"] = m.get("ws_favorited") or entry.get("favorited") or 0
+                    entry["updated_at"] = m.get("ws_updated_at") or entry.get("updated_at") or 0
+
+        if not clean_items:
+            raise ValueError("没有有效的工坊 Mod 可供下载。")
+
+        self._dl_cancel.clear()
+        total_bytes = sum(int(x.get("file_size") or 0) for x in clean_items)
+        queue_items = [
+            {
+                "workshop_id": x["workshop_id"],
+                "title": x.get("title") or x.get("ws_title") or f"Workshop #{x['workshop_id']}",
+                "status": "queued",
+                "bytes": 0,
+                "total_bytes": int(x.get("file_size") or 0),
+                "error": "",
+                "filename": "",
+            }
+            for x in clean_items
+        ]
+        with self._dl_lock:
+            self._dl_state = {
+                "running": True,
+                "cancelled": False,
+                "total": len(clean_items),
+                "completed": 0,
+                "failed": 0,
+                "total_bytes": total_bytes,
+                "downloaded_bytes": 0,
+                "started_at": time.time(),
+                "finished_at": 0.0,
+                "auto_enable": bool(auto_enable),
+                "items": queue_items,
+                "needs_refresh": False,
+            }
+
+        addons_dir = l4d2_dir / "addons"
+
+        def _worker() -> None:
+            downloaded_keys: list[str] = []
+            cache_records: list[dict[str, Any]] = []
+
+            def _run_one(idx: int, meta: dict[str, Any]) -> None:
+                if self._dl_cancel.is_set():
+                    with self._dl_lock:
+                        self._dl_state["items"][idx]["status"] = "cancelled"
+                    return
+
+                with self._dl_lock:
+                    self._dl_state["items"][idx]["status"] = "downloading"
+
+                def _on_prog(done_b: int, tot_b: int) -> None:
+                    with self._dl_lock:
+                        it = self._dl_state["items"][idx]
+                        it["bytes"] = done_b
+                        if tot_b > 0:
+                            it["total_bytes"] = tot_b
+                        self._dl_state["downloaded_bytes"] = sum(
+                            x["bytes"] for x in self._dl_state["items"]
+                        )
+                        self._dl_state["total_bytes"] = sum(
+                            max(x["total_bytes"], x["bytes"]) for x in self._dl_state["items"]
+                        )
+
+                try:
+                    res = download_workshop_vpk(
+                        meta,
+                        addons_dir=addons_dir,
+                        thumbs_dir=self.thumbs_dir,
+                        cancel_event=self._dl_cancel,
+                        progress_cb=_on_prog,
+                    )
+                    with self._dl_lock:
+                        it = self._dl_state["items"][idx]
+                        it["status"] = "done"
+                        it["bytes"] = res["bytes"]
+                        it["total_bytes"] = res["bytes"]
+                        it["filename"] = res["filename"]
+                        self._dl_state["completed"] += 1
+                        self._dl_state["downloaded_bytes"] = sum(
+                            x["bytes"] for x in self._dl_state["items"]
+                        )
+                    downloaded_keys.append(res["filename"].lower())
+                    cache_records.append(
+                        {
+                            "workshop_id": meta["workshop_id"],
+                            "ws_title": meta.get("title") or meta.get("ws_title") or "",
+                            "ws_preview_url": meta.get("preview_url") or meta.get("ws_preview_url") or "",
+                            "ws_thumb_file": res.get("thumb_file") or "",
+                            "ws_description": meta.get("description") or meta.get("ws_description") or "",
+                            "ws_tags": meta.get("tags") or meta.get("ws_tags") or [],
+                            "ws_updated_at": int(meta.get("updated_at") or meta.get("ws_updated_at") or 0),
+                            "ws_file_size": res["bytes"],
+                            "ws_status": "ok",
+                            "ws_subscriptions": int(meta.get("subscriptions") or meta.get("ws_subscriptions") or 0),
+                            "ws_favorited": int(meta.get("favorited") or meta.get("ws_favorited") or 0),
+                        }
+                    )
+                except InterruptedError:
+                    with self._dl_lock:
+                        self._dl_state["items"][idx]["status"] = "cancelled"
+                except Exception as exc:
+                    with self._dl_lock:
+                        it = self._dl_state["items"][idx]
+                        it["status"] = "error"
+                        it["error"] = str(exc)
+                        self._dl_state["failed"] += 1
+
+            try:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futs = [pool.submit(_run_one, i, m) for i, m in enumerate(clean_items)]
+                    for fut in as_completed(futs):
+                        fut.result()
+
+                if cache_records:
+                    self.db.upsert_workshop_items(cache_records)
+                if downloaded_keys:
+                    # Scan newly downloaded VPKs and explicitly sync addonlist.txt
+                    # so auto_enable=False writes them as "0" (preventing L4D2 from auto-enabling!)
+                    st_before = self.get_full_state()
+                    enabled_before = list(st_before["enabled_order"])
+                    self.scan_mods(force=False)
+                    if auto_enable:
+                        self.set_mods_enabled(downloaded_keys, True, include_bundle=False)
+                    else:
+                        self._apply_enabled_order(enabled_before)
+            finally:
+                with self._dl_lock:
+                    self._dl_state["running"] = False
+                    self._dl_state["finished_at"] = time.time()
+                    self._dl_state["needs_refresh"] = True
+
+        threading.Thread(target=_worker, daemon=True, name="l4d2-ws-downloader").start()
+        return self.get_download_status()
+
+    def open_steam_batch(self, workshop_ids: list[str]) -> dict[str, Any]:
+        """Open selected Workshop item pages inside the local Steam Client with gentle staggering."""
+        clean = [str(w).strip() for w in workshop_ids if str(w).strip().isdigit()]
+        if not clean:
+            return {"opened": 0}
+        capped = clean[:10]
+
+        def _opener() -> None:
+            for idx, wid in enumerate(capped):
+                try:
+                    open_external_url(f"steam://url/CommunityFilePage/{wid}")
+                except Exception:
+                    pass
+                if idx + 1 < len(capped):
+                    time.sleep(0.3)
+
+        threading.Thread(target=_opener, daemon=True).start()
+        return {"opened": len(capped), "capped": len(clean) > len(capped)}
 
     def create_profile_from_collection(self, name: str, workshop_ids: list[str]) -> dict[str, Any]:
         mods = self.db.list_mods_joined()

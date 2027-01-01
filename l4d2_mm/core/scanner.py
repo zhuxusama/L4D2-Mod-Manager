@@ -18,6 +18,7 @@ from l4d2_mm.core.vpk_reader import VPKArchive, VPKError, is_multi_archive_chunk
 from l4d2_mm.db import Database
 
 _WORKSHOP_ID_RE = re.compile(r"^(\d+)\.vpk$", re.IGNORECASE)
+_LOCAL_WS_ID_RE = re.compile(r"^ws_(\d+)\.vpk$", re.IGNORECASE)
 
 try:
     from PIL import Image  # type: ignore
@@ -113,6 +114,10 @@ def _discover_vpk_files(l4d2_dir: Path, vault_dir: Path | None) -> list[dict[str
                 m = _WORKSHOP_ID_RE.match(vpk_path.name)
                 if m:
                     workshop_id = m.group(1)
+            else:
+                m_loc = _LOCAL_WS_ID_RE.match(vpk_path.name)
+                if m_loc:
+                    workshop_id = m_loc.group(1)
 
             discovered[mod_key] = {
                 "mod_key": mod_key,

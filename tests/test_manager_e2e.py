@@ -269,5 +269,16 @@ def test_full_manager_lifecycle(tmp_path: Path) -> None:
         imp_res = svc.import_files([str(zip_src)])
         assert "new_pistol.vpk" in imp_res["imported"]
         assert any(m["mod_key"] == "new_pistol.vpk" for m in imp_res["state"]["mods"])
+
+        # 12. Direct-downloaded ws_<id>.vpk in addons/ (Steam-safe) still links workshop_id
+        build_synthetic_vpk(
+            l4d2_dir / "addons" / "ws_555666777.vpk",
+            {"models/survivors/survivor_mechanic.mdl": b"ELLIS_MDL"},
+        )
+        scan_ws = svc.scan_mods(force=False)
+        ws_loc = next(m for m in scan_ws["state"]["mods"] if m["mod_key"] == "ws_555666777.vpk")
+        assert ws_loc["source"] == "local"
+        assert ws_loc["workshop_id"] == "555666777"
+        assert "ellis" in ws_loc["slots"]
     finally:
         svc.close()

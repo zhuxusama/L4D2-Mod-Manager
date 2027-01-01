@@ -137,6 +137,21 @@ class ApiBridge:
     def fetch_workshop_collection(self, url_or_id: str) -> dict[str, Any]:
         return _wrap(self._svc.fetch_workshop_collection, url_or_id)
 
+    def remove_recent_collection(self, collection_id: str) -> dict[str, Any]:
+        return _wrap(self._svc.remove_recent_collection, collection_id)
+
+    def start_workshop_download(self, items: list[dict[str, Any]], auto_enable: bool = False) -> dict[str, Any]:
+        return _wrap(self._svc.start_workshop_download, items, auto_enable)
+
+    def get_download_status(self) -> dict[str, Any]:
+        return _wrap(self._svc.get_download_status)
+
+    def cancel_workshop_download(self) -> dict[str, Any]:
+        return _wrap(self._svc.cancel_workshop_download)
+
+    def open_steam_batch(self, workshop_ids: list[str]) -> dict[str, Any]:
+        return _wrap(self._svc.open_steam_batch, workshop_ids)
+
     def create_profile_from_collection(self, name: str, workshop_ids: list[str]) -> dict[str, Any]:
         return _wrap(self._svc.create_profile_from_collection, name, workshop_ids)
 
