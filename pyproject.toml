@@ -1,0 +1,18 @@
+[project]
+name = "l4d2-mod-manager"
+version = "1.0.0"
+description = "Lightweight native desktop mod manager for Left 4 Dead 2"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "pywebview>=5.3",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+archive7z = ["py7zr>=0.22"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

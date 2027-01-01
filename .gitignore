@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+*.spec
+
+# Testing & tooling
+.pytest_cache/
+.pytest_tmp/
+.smoke_data/
+.coverage
+
+# Local runtime state (SQLite DB, cached thumbnails, addonlist backups, custom rules)
+data/
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

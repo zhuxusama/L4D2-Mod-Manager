@@ -1,0 +1,800 @@
+"""High-level orchestration service combining all core modules (GUI-agnostic)."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+from l4d2_mm import __version__
+from l4d2_mm.config import (
+    default_vault_dir,
+    detect_l4d2_installations,
+    get_backups_dir,
+    get_db_path,
+    get_thumbs_dir,
+    normalize_l4d2_dir,
+)
+from l4d2_mm.core.addonlist import AddonListManager, canonical_mod_key
+from l4d2_mm.core.classifier import ModClassifier
+from l4d2_mm.core.conflicts import detect_conflicts
+from l4d2_mm.core.diagnostics import run_diagnostics
+from l4d2_mm.core.launcher import (
+    import_mod_files,
+    launch_l4d2,
+    open_external_url,
+    open_in_explorer,
+    open_with_external_tool,
+)
+from l4d2_mm.core.profiles import (
+    VERSUS_SNAPSHOT_ID,
+    compute_scoped_apply,
+    create_profile_id,
+    diff_friend_list,
+    export_friend_share_bundle,
+    export_profile_json,
+    has_versus_snapshot,
+    parse_friend_share_input,
+    parse_imported_profile_json,
+)
+from l4d2_mm.core.scanner import ModScanner
+from l4d2_mm.core.vault import VaultManager, is_l4d2_running
+from l4d2_mm.core.vdf_parser import decode_text_bytes
+from l4d2_mm.core.vpk_reader import VPKArchive
+from l4d2_mm.core.workshop import (
+    download_preview_thumbnail,
+    fetch_collection_details,
+    fetch_published_file_details,
+)
+from l4d2_mm.db import Database
+
+
+class ModManagerService:
+    """Facade coordinating DB, VPK scanning, addonlist, vault, conflicts, profiles, and tools."""
+
+    def __init__(
+        self,
+        db_path: Path | None = None,
+        thumbs_dir: Path | None = None,
+        backups_dir: Path | None = None,
+    ) -> None:
+        self.db_path = db_path or get_db_path()
+        self.thumbs_dir = thumbs_dir or get_thumbs_dir()
+        self.backups_dir = backups_dir or get_backups_dir()
+        self.db = Database(self.db_path)
+        self.classifier = ModClassifier()
+        self.scanner = ModScanner(self.db, self.classifier, self.thumbs_dir)
+
+    def close(self) -> None:
+        self.db.close()
+
+    # ------------------------------------------------------------------
+    # Configuration & Bootstrap
+    # ------------------------------------------------------------------
+    def _ensure_paths(self) -> tuple[Path | None, Path | None]:
+        settings = self.db.get_settings()
+        raw_dir = (settings.get("l4d2_dir") or "").strip()
+        if not raw_dir:
+            detected = detect_l4d2_installations()
+            if detected:
+                raw_dir = detected[0]["l4d2_dir"]
+                vault_path = str(default_vault_dir(raw_dir))
+                self.db.set_settings({"l4d2_dir": raw_dir, "vault_dir": vault_path})
+                return Path(raw_dir), Path(vault_path)
+            return None, None
+
+        l4d2_path = normalize_l4d2_dir(raw_dir)
+        vault_raw = (settings.get("vault_dir") or "").strip()
+        vault_path = Path(vault_raw) if vault_raw else default_vault_dir(l4d2_path)
+        return l4d2_path, vault_path
+
+    def _addonlist(self) -> AddonListManager:
+        l4d2_dir, _ = self._ensure_paths()
+        if not l4d2_dir:
+            raise ValueError("尚未配置 Left 4 Dead 2 游戏目录，请先在设置中选择路径。")
+        return AddonListManager(l4d2_dir, self.backups_dir)
+
+    def _vault(self) -> VaultManager:
+        l4d2_dir, vault_dir = self._ensure_paths()
+        if not l4d2_dir or not vault_dir:
+            raise ValueError("尚未配置 Left 4 Dead 2 游戏目录或隔离仓库路径。")
+        return VaultManager(l4d2_dir, vault_dir)
+
+    def bootstrap(self) -> dict[str, Any]:
+        detected = detect_l4d2_installations()
+        l4d2_dir, _ = self._ensure_paths()
+        settings = self.db.get_settings()
+        addonlist_locked = False
+        backups_count = 0
+        if l4d2_dir and l4d2_dir.is_dir():
+            alm = AddonListManager(l4d2_dir, self.backups_dir)
+            addonlist_locked = alm.is_locked()
+            backups_count = len(alm.list_backups())
+
+        return {
+            "app_version": __version__,
+            "settings": settings,
+            "detected_installations": detected,
+            "categories": self.classifier.get_category_schema(),
+            "game_running": is_l4d2_running(),
+            "addonlist_locked": addonlist_locked,
+            "versus_active": has_versus_snapshot(self.db),
+            "backups_count": backups_count,
+            "configured": bool(l4d2_dir and l4d2_dir.is_dir()),
+        }
+
+    def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        cleaned = dict(patch)
+        if "l4d2_dir" in cleaned and cleaned["l4d2_dir"]:
+            resolved = normalize_l4d2_dir(cleaned["l4d2_dir"])
+            if not resolved.is_dir():
+                raise ValueError(f"游戏目录不存在: {resolved}")
+            cleaned["l4d2_dir"] = str(resolved)
+            if not cleaned.get("vault_dir") and not self.db.get_setting("vault_dir"):
+                cleaned["vault_dir"] = str(default_vault_dir(resolved))
+
+        settings = self.db.set_settings(cleaned)
+        if "lock_addonlist_readonly" in cleaned:
+            l4d2_dir, _ = self._ensure_paths()
+            if l4d2_dir and l4d2_dir.is_dir():
+                alm = AddonListManager(l4d2_dir, self.backups_dir)
+                if alm.path.is_file():
+                    alm.set_locked(bool(cleaned["lock_addonlist_readonly"]))
+        return {
+            "settings": settings,
+            "state": self.get_full_state(),
+        }
+
+    # ------------------------------------------------------------------
+    # Scanning & Full State Assembly
+    # ------------------------------------------------------------------
+    def scan_mods(self, force: bool = False) -> dict[str, Any]:
+        l4d2_dir, vault_dir = self._ensure_paths()
+        if not l4d2_dir or not l4d2_dir.is_dir():
+            raise ValueError("请先在设置中指定有效的 Left 4 Dead 2 游戏目录。")
+        stats = self.scanner.scan(l4d2_dir, vault_dir, force=force)
+        return {
+            "scan_stats": stats,
+            "state": self.get_full_state(),
+        }
+
+    def get_full_state(self) -> dict[str, Any]:
+        l4d2_dir, _vault_dir = self._ensure_paths()
+        settings = self.db.get_settings()
+        mods = self.db.list_mods_joined()
+
+        state_map: dict[str, bool] = {}
+        order_list: list[str] = []
+        addonlist_locked = False
+        backups_count = 0
+
+        if l4d2_dir and l4d2_dir.is_dir():
+            alm = AddonListManager(l4d2_dir, self.backups_dir)
+            state_map, order_list = alm.read_state_map()
+            addonlist_locked = alm.is_locked()
+            backups_count = len(alm.list_backups())
+
+        order_rank = {k: i for i, k in enumerate(order_list)}
+
+        # Compute effective enabled status and bundle groups
+        bundle_members: dict[str, list[str]] = defaultdict(list)
+        for m in mods:
+            b = m["effective_bundle"]
+            if b:
+                bundle_members[b].append(m["mod_key"])
+
+        enabled_mods: list[dict[str, Any]] = []
+        disabled_mods: list[dict[str, Any]] = []
+
+        for m in mods:
+            mk = m["mod_key"]
+            if m["storage_location"] == "vault":
+                is_enabled = False
+            else:
+                # L4D2 enables unlisted active VPKs by default only after launching;
+                # treat explicit "1" as enabled and explicit "0" or absent as disabled?
+                # Actually in L4D2, newly added VPKs not yet in addonlist.txt are enabled on launch!
+                # Wait: safer & clearer: if key in addonlist, obey it; if absent & active, default True if addonlist exists?
+                # Let's check: if addonlist.txt exists and key is missing, it's a brand-new mod (active -> enabled=True on next launch).
+                is_enabled = state_map.get(mk, True) if m["storage_location"] == "active" else False
+
+            m["enabled"] = is_enabled
+            m["in_addonlist"] = mk in state_map
+            m["order_index"] = order_rank.get(mk, 999999)
+            m["thumb_url"] = f"/thumbs/{m['thumb_file']}" if m["thumb_file"] else ""
+            b = m["effective_bundle"]
+            members = bundle_members.get(b, []) if b else []
+            m["bundle_size"] = len(members) if len(members) >= 2 else 0
+            m["bundle_members"] = members if len(members) >= 2 else []
+
+            if is_enabled:
+                enabled_mods.append(m)
+            else:
+                disabled_mods.append(m)
+
+        enabled_mods.sort(key=lambda x: (x["order_index"], x["display_title"].lower()))
+        disabled_mods.sort(key=lambda x: (x["order_index"], x["display_title"].lower()))
+        enabled_order = [m["mod_key"] for m in enabled_mods]
+
+        # Normalize compact order indices for enabled mods (0..N-1)
+        for idx, m in enumerate(enabled_mods):
+            m["priority_rank"] = idx + 1
+        for m in disabled_mods:
+            m["priority_rank"] = None
+
+        # Conflict detection across enabled mods (instant in-memory inverted index)
+        entries_map = self.db.get_entries_for_mods(enabled_order)
+        conflicts = detect_conflicts(enabled_order, entries_map)
+        mod_conflict_summary = conflicts["mod_summary"]
+
+        for m in mods:
+            m["conflict"] = mod_conflict_summary.get(m["mod_key"])
+
+        # Category counts
+        cat_counts: dict[str, dict[str, int]] = defaultdict(lambda: {"total": 0, "enabled": 0})
+        all_tags: dict[str, int] = defaultdict(int)
+        for m in mods:
+            c = cat_counts[m["category"]]
+            c["total"] += 1
+            if m["enabled"]:
+                c["enabled"] += 1
+            for t in m["tags"]:
+                all_tags[t] += 1
+
+        categories_out = []
+        for cat in self.classifier.get_category_schema():
+            cid = cat["id"]
+            categories_out.append(
+                {
+                    **cat,
+                    "total": cat_counts[cid]["total"],
+                    "enabled": cat_counts[cid]["enabled"],
+                }
+            )
+
+        stats = {
+            "total": len(mods),
+            "enabled": len(enabled_mods),
+            "disabled": len(disabled_mods),
+            "vaulted": sum(1 for m in mods if m["storage_location"] == "vault"),
+            "workshop": sum(1 for m in mods if m["source"] == "workshop"),
+            "local": sum(1 for m in mods if m["source"] == "local"),
+            "total_bytes": sum(m["file_size"] for m in mods),
+            "conflict_files": conflicts["conflicting_file_count"],
+            "conflict_mods": conflicts["conflicting_mod_count"],
+            "conflict_pairs": conflicts["pair_count"],
+        }
+
+        return {
+            "mods": mods,
+            "enabled_order": enabled_order,
+            "conflicts": conflicts,
+            "profiles": self.db.list_profiles(include_system=False),
+            "categories": categories_out,
+            "tags": [{"name": k, "count": v} for k, v in sorted(all_tags.items(), key=lambda kv: (-kv[1], kv[0]))],
+            "addonlist_locked": addonlist_locked,
+            "versus_active": has_versus_snapshot(self.db),
+            "game_running": is_l4d2_running(),
+            "backups_count": backups_count,
+            "settings": settings,
+            "stats": stats,
+            "configured": bool(l4d2_dir and l4d2_dir.is_dir()),
+        }
+
+    # ------------------------------------------------------------------
+    # Enable / Disable / Load Order / Conflict Resolution
+    # ------------------------------------------------------------------
+    def _apply_enabled_order(self, desired_enabled_order: list[str]) -> dict[str, Any]:
+        """Synchronize desired enabled order to both physical Vault (if enabled) and addonlist.txt."""
+        settings = self.db.get_settings()
+        alm = self._addonlist()
+        mods = self.db.list_mods_joined()
+        mods_by_key = {m["mod_key"]: m for m in mods}
+
+        desired_clean: list[str] = []
+        seen: set[str] = set()
+        for k in desired_enabled_order:
+            ck = canonical_mod_key(k)
+            if ck in mods_by_key and ck not in seen:
+                seen.add(ck)
+                desired_clean.append(ck)
+        desired_set = set(desired_clean)
+
+        use_vault = settings.get("disable_mode") == "vault"
+        use_hardlink = bool(settings.get("vault_use_hardlink", False))
+
+        if use_vault:
+            vm = self._vault()
+            # Enable -> restore from vault if vaulted
+            for mk in desired_clean:
+                m = mods_by_key[mk]
+                if m["storage_location"] == "vault":
+                    new_path = vm.restore_from_vault(mk, use_hardlink=use_hardlink)
+                    self.db.update_mod_location(mk, "active", str(new_path))
+            # Disable -> move to vault if active
+            for mk, m in mods_by_key.items():
+                if mk not in desired_set and m["storage_location"] == "active":
+                    new_path = vm.move_to_vault(mk, use_hardlink=use_hardlink)
+                    self.db.update_mod_location(mk, "vault", str(new_path))
+        else:
+            # In soft addonlist mode, if any desired enabled mod is currently vaulted, restore it first
+            vm = self._vault()
+            for mk in desired_clean:
+                m = mods_by_key[mk]
+                if m["storage_location"] == "vault":
+                    new_path = vm.restore_from_vault(mk, use_hardlink=False)
+                    self.db.update_mod_location(mk, "active", str(new_path))
+
+        # Preserve disabled mods order after enabled mods in addonlist.txt (only active files need entries,
+        # but keeping disabled active mods as "0" is essential so L4D2 does not auto-enable them!)
+        _, old_order = alm.read_state_map()
+        old_rank = {k: i for i, k in enumerate(old_order)}
+
+        disabled_active = [
+            mk for mk, m in mods_by_key.items()
+            if mk not in desired_set and (not use_vault) and m["storage_location"] == "active"
+        ]
+        disabled_active.sort(key=lambda k: (old_rank.get(k, 999999), k))
+
+        # Preserve any unknown/orphan keys at the bottom unless explicitly cleaned
+        known_keys = set(mods_by_key.keys())
+        existing_entries = alm.read_entries()
+        preserved_unknown = [
+            (e.raw_key, e.enabled) for e in existing_entries if e.mod_key not in known_keys
+        ]
+
+        ordered_pairs: list[tuple[str, bool]] = []
+        for mk in desired_clean:
+            ordered_pairs.append((mods_by_key[mk]["addonlist_key"], True))
+        for mk in disabled_active:
+            ordered_pairs.append((mods_by_key[mk]["addonlist_key"], False))
+        ordered_pairs.extend(preserved_unknown)
+
+        alm.write_entries(
+            ordered_pairs,
+            lock_readonly=bool(settings.get("lock_addonlist_readonly", False)),
+            backup=True,
+        )
+        return self.get_full_state()
+
+    def set_mods_enabled(
+        self,
+        mod_keys: list[str],
+        enabled: bool,
+        include_bundle: bool = True,
+    ) -> dict[str, Any]:
+        state = self.get_full_state()
+        mods_by_key = {m["mod_key"]: m for m in state["mods"]}
+        auto_bundle = bool(state["settings"].get("auto_bundle_maps", True)) and include_bundle
+
+        targets: set[str] = set()
+        for raw_k in mod_keys:
+            ck = canonical_mod_key(raw_k)
+            if ck not in mods_by_key:
+                continue
+            targets.add(ck)
+            if auto_bundle and mods_by_key[ck]["bundle_members"]:
+                targets.update(mods_by_key[ck]["bundle_members"])
+
+        current_enabled: list[str] = list(state["enabled_order"])
+        if enabled:
+            current_set = set(current_enabled)
+            for k in sorted(targets):
+                if k not in current_set:
+                    current_enabled.append(k)
+        else:
+            current_enabled = [k for k in current_enabled if k not in targets]
+
+        return self._apply_enabled_order(current_enabled)
+
+    def set_load_order(self, ordered_enabled_keys: list[str]) -> dict[str, Any]:
+        return self._apply_enabled_order(ordered_enabled_keys)
+
+    def resolve_conflict(self, action: str, winner_key: str, loser_key: str) -> dict[str, Any]:
+        w = canonical_mod_key(winner_key)
+        l = canonical_mod_key(loser_key)
+        state = self.get_full_state()
+        order = list(state["enabled_order"])
+
+        if action == "disable_loser":
+            return self.set_mods_enabled([l], False, include_bundle=False)
+        if action == "disable_winner":
+            return self.set_mods_enabled([w], False, include_bundle=False)
+        if action == "swap":
+            if w in order and l in order:
+                order.remove(l)
+                idx = order.index(w)
+                order.insert(idx, l)
+                return self._apply_enabled_order(order)
+        raise ValueError(f"未知的冲突处理动作: {action}")
+
+    def restore_all_from_vault(self) -> dict[str, Any]:
+        """Move all vaulted mods back to addons/ (marked disabled in addonlist.txt)."""
+        vm = self._vault()
+        mods = self.db.list_mods_joined()
+        restored = 0
+        for m in mods:
+            if m["storage_location"] == "vault":
+                new_path = vm.restore_from_vault(m["mod_key"], use_hardlink=False)
+                self.db.update_mod_location(m["mod_key"], "active", str(new_path))
+                restored += 1
+        # Keep currently enabled list intact so restored mods stay disabled in addonlist.txt
+        state = self.get_full_state()
+        self.db.set_settings({"disable_mode": "addonlist"})
+        new_state = self._apply_enabled_order(state["enabled_order"])
+        return {"restored": restored, "state": new_state}
+
+    # ------------------------------------------------------------------
+    # User Metadata (Zero-Invasion)
+    # ------------------------------------------------------------------
+    def update_mod_meta(self, mod_key: str, patch: dict[str, Any]) -> dict[str, Any]:
+        self.db.upsert_user_meta(canonical_mod_key(mod_key), patch)
+        return self.get_full_state()
+
+    def batch_update_meta(self, mod_keys: list[str], patch: dict[str, Any]) -> dict[str, Any]:
+        existing_map = {m["mod_key"]: m for m in self.db.list_mods_joined()}
+        for raw_k in mod_keys:
+            ck = canonical_mod_key(raw_k)
+            if ck not in existing_map:
+                continue
+            item_patch = dict(patch)
+            if "add_tag" in item_patch:
+                tag = str(item_patch.pop("add_tag") or "").strip()
+                if tag:
+                    cur = list(existing_map[ck]["tags"])
+                    if tag not in cur:
+                        cur.append(tag)
+                    item_patch["tags"] = cur
+            if "remove_tag" in item_patch:
+                tag = str(item_patch.pop("remove_tag") or "").strip()
+                cur = [t for t in existing_map[ck]["tags"] if t != tag]
+                item_patch["tags"] = cur
+            self.db.upsert_user_meta(ck, item_patch)
+        return self.get_full_state()
+
+    # ------------------------------------------------------------------
+    # VPK File Tree Inspector & Extraction
+    # ------------------------------------------------------------------
+    def inspect_mod(self, mod_key: str) -> dict[str, Any]:
+        ck = canonical_mod_key(mod_key)
+        mods = {m["mod_key"]: m for m in self.db.list_mods_joined()}
+        m = mods.get(ck)
+        if not m:
+            raise FileNotFoundError(f"未找到 Mod: {mod_key}")
+        vpk_path = Path(m["abs_path"])
+        arc = VPKArchive(vpk_path)
+
+        addoninfo_raw = ""
+        info_entry = arc.get_entry("addoninfo.txt")
+        if info_entry is not None:
+            try:
+                addoninfo_raw = decode_text_bytes(arc.read_entry_bytes(info_entry))
+            except Exception:
+                addoninfo_raw = ""
+
+        missions_raw: list[dict[str, str]] = []
+        for e in arc:
+            if e.norm_path.startswith("missions/") and e.norm_path.endswith(".txt"):
+                try:
+                    missions_raw.append(
+                        {"path": e.path, "text": decode_text_bytes(arc.read_entry_bytes(e))}
+                    )
+                except Exception:
+                    pass
+
+        return {
+            "mod_key": ck,
+            "vpk_version": arc.version,
+            "entry_count": len(arc),
+            "tree": arc.build_tree_structure(),
+            "addoninfo_raw": addoninfo_raw,
+            "missions_raw": missions_raw,
+        }
+
+    def extract_vpk_entry(self, mod_key: str, entry_path: str, dest_path: str | Path) -> dict[str, Any]:
+        ck = canonical_mod_key(mod_key)
+        mods = {m["mod_key"]: m for m in self.db.list_mods_joined()}
+        m = mods.get(ck)
+        if not m:
+            raise FileNotFoundError(f"未找到 Mod: {mod_key}")
+        arc = VPKArchive(m["abs_path"])
+        out = arc.extract_entry(entry_path, dest_path)
+        return {"extracted_to": str(out), "size": out.stat().st_size}
+
+    # ------------------------------------------------------------------
+    # Steam Workshop Sync & Collections
+    # ------------------------------------------------------------------
+    def sync_workshop(
+        self,
+        mod_keys: list[str] | None = None,
+        download_thumbs: bool = True,
+    ) -> dict[str, Any]:
+        mods = self.db.list_mods_joined()
+        target_set = {canonical_mod_key(k) for k in mod_keys} if mod_keys else None
+
+        ws_mods = [
+            m for m in mods
+            if m["workshop_id"] and (target_set is None or m["mod_key"] in target_set)
+        ]
+        ws_ids = sorted({m["workshop_id"] for m in ws_mods})
+        if not ws_ids:
+            return {"synced": 0, "thumbs": 0, "state": self.get_full_state()}
+
+        details = fetch_published_file_details(ws_ids)
+        thumbs_downloaded = 0
+        if download_thumbs:
+            has_vpk_thumb = {m["workshop_id"]: bool(m["thumb_file"]) for m in ws_mods}
+            for item in details:
+                wid = item["workshop_id"]
+                if item["ws_preview_url"] and not has_vpk_thumb.get(wid):
+                    tf = download_preview_thumbnail(item["ws_preview_url"], wid, self.thumbs_dir)
+                    if tf:
+                        item["ws_thumb_file"] = tf
+                        thumbs_downloaded += 1
+
+        self.db.upsert_workshop_items(details)
+        self.scanner._reconcile_multipart_bundles()
+        return {
+            "synced": len(details),
+            "thumbs": thumbs_downloaded,
+            "state": self.get_full_state(),
+        }
+
+    def fetch_workshop_collection(self, url_or_id: str) -> dict[str, Any]:
+        col = fetch_collection_details(url_or_id)
+        state = self.get_full_state()
+        by_ws = {m["workshop_id"]: m for m in state["mods"] if m["workshop_id"]}
+        installed_count = 0
+        for item in col["items"]:
+            local = by_ws.get(item["workshop_id"])
+            if local:
+                installed_count += 1
+                item["installed"] = True
+                item["enabled"] = local["enabled"]
+                item["mod_key"] = local["mod_key"]
+            else:
+                item["installed"] = False
+                item["enabled"] = False
+                item["mod_key"] = ""
+        col["installed_count"] = installed_count
+        col["missing_count"] = col["item_count"] - installed_count
+        return col
+
+    def create_profile_from_collection(self, name: str, workshop_ids: list[str]) -> dict[str, Any]:
+        mods = self.db.list_mods_joined()
+        by_ws = {m["workshop_id"]: m["mod_key"] for m in mods if m["workshop_id"]}
+        matched_keys = [by_ws[wid] for wid in workshop_ids if wid in by_ws]
+        if not matched_keys:
+            raise ValueError("该合集中没有任何已安装到本地的 Mod。")
+        prof = self.db.save_profile(
+            profile_id=create_profile_id(),
+            name=name.strip() or "工坊合集预设",
+            enabled_keys=matched_keys,
+            scope="all",
+            description=f"从 Steam 创意工坊合集导入 ({len(matched_keys)} 个本地已装 Mod)",
+        )
+        return {"profile": prof, "state": self.get_full_state()}
+
+    # ------------------------------------------------------------------
+    # Profiles, Versus Pure Mode, Friend Share & Diff
+    # ------------------------------------------------------------------
+    def save_profile(
+        self,
+        name: str,
+        scope: str = "all",
+        description: str = "",
+        profile_id: str = "",
+        enabled_keys: list[str] | None = None,
+    ) -> dict[str, Any]:
+        if not name.strip():
+            raise ValueError("预设名称不能为空。")
+        state = self.get_full_state()
+        mods_by_key = {m["mod_key"]: m for m in state["mods"]}
+
+        if enabled_keys is None:
+            keys = list(state["enabled_order"])
+            if scope not in ("all", "all_keep_maps"):
+                keys = [k for k in keys if k in mods_by_key and mods_by_key[k]["category"] == scope]
+        else:
+            keys = [canonical_mod_key(k) for k in enabled_keys]
+
+        pid = profile_id.strip() or create_profile_id()
+        prof = self.db.save_profile(
+            profile_id=pid,
+            name=name.strip(),
+            enabled_keys=keys,
+            scope=scope,
+            description=description,
+        )
+        return {"profile": prof, "state": self.get_full_state()}
+
+    def apply_profile(self, profile_id: str, scope_override: str | None = None) -> dict[str, Any]:
+        prof = self.db.get_profile(profile_id)
+        if not prof:
+            raise ValueError("未找到指定预设方案。")
+        state = self.get_full_state()
+        mods_by_key = {m["mod_key"]: m for m in state["mods"]}
+        scope = scope_override or prof["scope"] or "all"
+        next_order = compute_scoped_apply(
+            profile_enabled_keys=prof["enabled_keys"],
+            scope=scope,
+            current_enabled_order=state["enabled_order"],
+            all_mods_by_key=mods_by_key,
+        )
+        return self._apply_enabled_order(next_order)
+
+    def delete_profile(self, profile_id: str) -> dict[str, Any]:
+        self.db.delete_profile(profile_id)
+        return self.get_full_state()
+
+    def export_profile(self, profile_id: str) -> dict[str, Any]:
+        prof = self.db.get_profile(profile_id)
+        if not prof:
+            raise ValueError("未找到指定预设。")
+        mods_by_key = {m["mod_key"]: m for m in self.db.list_mods_joined()}
+        return {
+            "filename": f"{prof['name']}.l4d2profile.json",
+            "content": export_profile_json(prof, mods_by_key),
+        }
+
+    def import_profile(self, raw_json: str) -> dict[str, Any]:
+        parsed = parse_imported_profile_json(raw_json)
+        prof = self.db.save_profile(
+            profile_id=create_profile_id(),
+            name=parsed["name"],
+            enabled_keys=parsed["enabled_keys"],
+            scope=parsed["scope"],
+            description=parsed["description"],
+        )
+        return {"profile": prof, "state": self.get_full_state()}
+
+    def toggle_versus_mode(self, enable: bool) -> dict[str, Any]:
+        state = self.get_full_state()
+        if enable:
+            if not has_versus_snapshot(self.db):
+                self.db.save_profile(
+                    profile_id=VERSUS_SNAPSHOT_ID,
+                    name="对抗纯净模式前快照",
+                    enabled_keys=state["enabled_order"],
+                    scope="all",
+                    is_system=True,
+                )
+            whitelist = [
+                m["mod_key"]
+                for m in state["mods"]
+                if m["enabled"] and m["safe_for_versus"] and not m["has_vscript"] and not m["has_weapon_script"]
+            ]
+            return self._apply_enabled_order(whitelist)
+        else:
+            snap = self.db.get_profile(VERSUS_SNAPSHOT_ID)
+            if not snap:
+                return state
+            next_state = self._apply_enabled_order(snap["enabled_keys"])
+            self.db.delete_profile(VERSUS_SNAPSHOT_ID)
+            next_state["versus_active"] = False
+            return next_state
+
+    def export_friend_share(self) -> dict[str, str]:
+        state = self.get_full_state()
+        mods_by_key = {m["mod_key"]: m for m in state["mods"]}
+        return export_friend_share_bundle(state["enabled_order"], mods_by_key)
+
+    def diff_friend_share(self, raw_input: str) -> dict[str, Any]:
+        friend_items = parse_friend_share_input(raw_input)
+        if not friend_items:
+            raise ValueError("未能从输入中解析出任何 Mod，请粘贴分享码、JSON 或创意工坊链接。")
+        state = self.get_full_state()
+        mods_by_key = {m["mod_key"]: m for m in state["mods"]}
+        return diff_friend_list(friend_items, mods_by_key, set(state["enabled_order"]))
+
+    def apply_friend_alignment(self, mode: str, matched_keys: list[str]) -> dict[str, Any]:
+        clean = [canonical_mod_key(k) for k in matched_keys]
+        if mode == "exact":
+            return self._apply_enabled_order(clean)
+        if mode == "enable_missing":
+            return self.set_mods_enabled(clean, True, include_bundle=False)
+        raise ValueError(f"未知的对齐模式: {mode}")
+
+    # ------------------------------------------------------------------
+    # Diagnostics, Backups, Locks, Deletion, Import, Launch
+    # ------------------------------------------------------------------
+    def get_diagnostics(self) -> dict[str, Any]:
+        state = self.get_full_state()
+        alm = self._addonlist()
+        raw_entries = [
+            {"mod_key": e.mod_key, "raw_key": e.raw_key, "enabled": e.enabled}
+            for e in alm.read_entries()
+        ]
+        return run_diagnostics(state["mods"], raw_entries, set(state["enabled_order"]))
+
+    def clean_orphans(self) -> dict[str, Any]:
+        alm = self._addonlist()
+        settings = self.db.get_settings()
+        mods_by_key = {m["mod_key"]: m for m in self.db.list_mods_joined()}
+        entries = alm.read_entries()
+        kept = [(e.raw_key, e.enabled) for e in entries if e.mod_key in mods_by_key]
+        removed = len(entries) - len(kept)
+        alm.write_entries(
+            kept,
+            lock_readonly=bool(settings.get("lock_addonlist_readonly", False)),
+            backup=True,
+        )
+        return {"removed": removed, "state": self.get_full_state()}
+
+    def clear_stale_thumbs(self) -> dict[str, int]:
+        return {"removed": self.db.clear_stale_thumbs(self.thumbs_dir)}
+
+    def delete_mods(self, mod_keys: list[str]) -> dict[str, Any]:
+        vm = self._vault()
+        deleted_files: list[str] = []
+        for raw_k in mod_keys:
+            ck = canonical_mod_key(raw_k)
+            deleted_files.extend(vm.delete_mod_files(ck))
+            self.db.delete_mod(ck)
+        # Clean removed keys from addonlist.txt cleanly
+        state = self.get_full_state()
+        next_state = self._apply_enabled_order(state["enabled_order"])
+        return {"deleted_files": deleted_files, "state": next_state}
+
+    def list_backups(self) -> list[dict[str, Any]]:
+        return self._addonlist().list_backups()
+
+    def restore_backup(self, filename: str) -> dict[str, Any]:
+        settings = self.db.get_settings()
+        self._addonlist().restore_backup(
+            filename, keep_readonly=bool(settings.get("lock_addonlist_readonly", False))
+        )
+        return self.get_full_state()
+
+    def set_addonlist_lock(self, locked: bool) -> dict[str, Any]:
+        self.db.set_settings({"lock_addonlist_readonly": bool(locked)})
+        alm = self._addonlist()
+        if alm.path.is_file():
+            alm.set_locked(bool(locked))
+        return self.get_full_state()
+
+    def import_files(self, paths: list[str]) -> dict[str, Any]:
+        l4d2_dir, _ = self._ensure_paths()
+        if not l4d2_dir:
+            raise ValueError("尚未配置 Left 4 Dead 2 游戏目录。")
+        res = import_mod_files(paths, l4d2_dir)
+        scan_res = self.scan_mods(force=False)
+        return {
+            "imported": res["imported"],
+            "skipped": res["skipped"],
+            "scan_stats": scan_res["scan_stats"],
+            "state": scan_res["state"],
+        }
+
+    def launch_game(self, map_name: str = "") -> dict[str, Any]:
+        l4d2_dir, _ = self._ensure_paths()
+        if not l4d2_dir:
+            raise ValueError("尚未配置 Left 4 Dead 2 游戏目录。")
+        settings = self.db.get_settings()
+        return launch_l4d2(
+            l4d2_dir=l4d2_dir,
+            launch_options=settings.get("launch_options") or [],
+            custom_args=settings.get("custom_launch_args") or "",
+            map_name=map_name,
+            prefer_steam_uri=True,
+        )
+
+    def open_mod_location(self, mod_key: str) -> None:
+        ck = canonical_mod_key(mod_key)
+        mods = {m["mod_key"]: m for m in self.db.list_mods_joined()}
+        m = mods.get(ck)
+        if not m:
+            raise FileNotFoundError("未找到 Mod 文件")
+        open_in_explorer(m["abs_path"])
+
+    def open_mod_external(self, mod_key: str) -> None:
+        tool = str(self.db.get_setting("external_vpk_tool") or "").strip()
+        ck = canonical_mod_key(mod_key)
+        mods = {m["mod_key"]: m for m in self.db.list_mods_joined()}
+        m = mods.get(ck)
+        if not m:
+            raise FileNotFoundError("未找到 Mod 文件")
+        open_with_external_tool(tool, m["abs_path"])
+
+    def open_url(self, url: str) -> None:
+        open_external_url(url)

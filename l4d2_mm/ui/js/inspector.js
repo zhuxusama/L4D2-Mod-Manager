@@ -1,0 +1,443 @@
+/**
+ * Right Inspector Drawer:
+ * - Tab 1: Zero-invasion metadata editor + map chapter direct launcher
+ * - Tab 2: Conflict breakdown & instant resolution
+ * - Tab 3: Built-in read-only VPK file tree browser & single-file extractor
+ */
+
+import { callApi, esc, formatBytes, formatTime, openModal, setLoading, showToast } from "./api.js";
+
+const inspectCache = new Map();
+
+export function renderInspector(ctx) {
+  const drawer = document.getElementById("inspector-drawer");
+  const mk = ctx.inspectedKey;
+  if (!mk) {
+    drawer.classList.add("hidden");
+    drawer.innerHTML = "";
+    return;
+  }
+
+  const m = ctx.getMod(mk);
+  if (!m) {
+    drawer.classList.add("hidden");
+    return;
+  }
+
+  drawer.classList.remove("hidden");
+  const tab = ctx.inspectorTab || "info";
+  const conflictCount = m.conflict ? m.conflict.total_files : 0;
+
+  drawer.innerHTML = `
+    <div class="inspector-header">
+      <div style="min-width:0;">
+        <div style="font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(m.display_title)}">${esc(m.display_title)}</div>
+        <div class="muted mono" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(m.mod_key)}</div>
+      </div>
+      <button id="insp-close" class="icon-btn" title="关闭详情 (Esc)">✕</button>
+    </div>
+
+    <div class="inspector-tabs">
+      <button class="inspector-tab ${tab === "info" ? "active" : ""}" data-tab="info">信息与编辑</button>
+      <button class="inspector-tab ${tab === "conflicts" ? "active" : ""}" data-tab="conflicts">
+        冲突 ${conflictCount > 0 ? `<span class="pill pill-danger" style="margin-left:3px;">${conflictCount}</span>` : ""}
+      </button>
+      <button class="inspector-tab ${tab === "files" ? "active" : ""}" data-tab="files">VPK 文件树</button>
+    </div>
+
+    <div id="insp-body" class="inspector-body"></div>
+  `;
+
+  drawer.querySelector("#insp-close").addEventListener("click", () => ctx.closeInspector());
+  drawer.querySelectorAll(".inspector-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      ctx.inspectorTab = btn.dataset.tab;
+      renderInspector(ctx);
+    });
+  });
+
+  const body = drawer.querySelector("#insp-body");
+  if (tab === "info") {
+    renderInfoTab(ctx, m, body);
+  } else if (tab === "conflicts") {
+    renderConflictsTab(ctx, m, body);
+  } else {
+    renderFilesTab(ctx, m, body);
+  }
+}
+
+function renderInfoTab(ctx, m, body) {
+  const categories = ctx.state.categories || [];
+  const selectedCat = m.category || "other";
+  const catObj = categories.find((c) => c.id === selectedCat);
+  const subs = (catObj && catObj.subcategories) || {};
+
+  const mapChapters = m.map_chapters || [];
+  const mapLaunchHtml =
+    m.is_map && mapChapters.length > 0
+      ? `
+      <div class="card" style="padding:11px;gap:8px;background:var(--accent-soft);border-color:rgba(34,197,94,0.35);">
+        <div style="font-weight:700;font-size:12.5px;color:#4ade80;">🗺 战役快捷直连 (${mapChapters.length} 章节)</div>
+        <div style="display:flex;gap:6px;">
+          <select id="insp-chapter-select" class="select-input" style="flex:1;">
+            ${mapChapters.map((c, i) => `<option value="${esc(c.map)}">${i + 1}. ${esc(c.name)} (${esc(c.map)})</option>`).join("")}
+          </select>
+          <button id="insp-launch-map" class="btn btn-primary btn-sm">▶ 直进此关</button>
+        </div>
+      </div>`
+      : "";
+
+  const bundleHtml =
+    m.bundle_size >= 2
+      ? `<div class="pill pill-bundle" style="align-self:flex-start;">🔗 所属多卷组共 ${m.bundle_size} 卷（启停自动联动）</div>`
+      : "";
+
+  body.innerHTML = `
+    ${m.thumb_url ? `<div class="inspector-cover"><img src="${esc(m.thumb_url)}" alt="" /></div>` : ""}
+
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <label class="switch">
+          <input id="insp-toggle" type="checkbox" ${m.enabled ? "checked" : ""} />
+          <span class="slider"></span>
+        </label>
+        <strong style="color:${m.enabled ? "#4ade80" : "var(--text-2)"};">${m.enabled ? `已启用 (优先级 #${m.priority_rank})` : "已禁用"}</strong>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button id="insp-open-dir" class="btn btn-secondary btn-xs" title="在资源管理器中定位">📂 定位</button>
+        ${m.workshop_id ? `<button id="insp-open-ws" class="btn btn-blue btn-xs">🌐 工坊页</button>` : ""}
+        ${ctx.state.settings.external_vpk_tool ? `<button id="insp-open-ext" class="btn btn-secondary btn-xs">外部打开</button>` : ""}
+      </div>
+    </div>
+
+    ${bundleHtml}
+    ${mapLaunchHtml}
+
+    <div class="field-group">
+      <label class="field-label">自定义显示标题（零侵入，绝不篡改原 VPK）</label>
+      <input id="insp-custom-title" class="text-input" value="${esc(m.custom_title)}" placeholder="${esc(m.ws_title || m.vpk_title || m.filename)}" />
+    </div>
+
+    <div class="field-row">
+      <div class="field-group">
+        <label class="field-label">分类</label>
+        <select id="insp-cat" class="select-input" style="width:100%;">
+          ${categories.map((c) => `<option value="${esc(c.id)}" ${c.id === selectedCat ? "selected" : ""}>${esc(c.label)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label">子分类</label>
+        <select id="insp-subcat" class="select-input" style="width:100%;">
+          <option value="">自动 / 无</option>
+          ${Object.entries(subs).map(([k, v]) => `<option value="${esc(k)}" ${k === m.subcategory ? "selected" : ""}>${esc(v)}</option>`).join("")}
+        </select>
+      </div>
+    </div>
+
+    <div class="field-group">
+      <label class="field-label">自定义标签（回车添加）</label>
+      <div id="insp-tags-wrap" style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:4px;">
+        ${(m.tags || []).map((t) => `<span class="tag-chip active" data-rm-tag="${esc(t)}">#${esc(t)} ✕</span>`).join("")}
+      </div>
+      <input id="insp-tag-input" class="text-input" placeholder="输入标签按 Enter 添加..." />
+    </div>
+
+    <div class="field-group">
+      <label class="field-label">多卷联动组 ID（留空使用自动识别）</label>
+      <input id="insp-bundle" class="text-input" value="${esc(m.bundle_id)}" placeholder="${esc(m.bundle_auto_key || "未分组")}" />
+    </div>
+
+    <div style="display:flex;gap:16px;align-items:center;">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+        <input id="insp-fav" type="checkbox" ${m.favorite ? "checked" : ""} /> 收藏星标
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="开启「对抗纯净模式」时保留此 Mod">
+        <input id="insp-versus" type="checkbox" ${m.safe_for_versus ? "checked" : ""} /> 🛡 对抗纯净白名单
+      </label>
+    </div>
+
+    <div class="field-group">
+      <label class="field-label">个人备注</label>
+      <textarea id="insp-notes" class="textarea-input" placeholder="记录这个 Mod 的特点、按键、搭配建议...">${esc(m.notes)}</textarea>
+    </div>
+
+    <div style="display:flex;gap:8px;">
+      <button id="insp-save" class="btn btn-primary btn-sm" style="flex:1;">💾 保存元数据</button>
+      <button id="insp-delete" class="btn btn-danger btn-sm">🗑 删除文件</button>
+    </div>
+
+    <div class="kv-table">
+      <div class="kv-k">文件名</div><div class="kv-v mono">${esc(m.filename)}</div>
+      <div class="kv-k">来源/位置</div><div class="kv-v">${m.source === "workshop" ? "Steam 创意工坊" : "本地手动安装"} / ${m.storage_location === "vault" ? "隔离仓库" : "addons 目录"}</div>
+      ${m.workshop_id ? `<div class="kv-k">工坊 ID</div><div class="kv-v mono">${esc(m.workshop_id)}</div>` : ""}
+      <div class="kv-k">体积/文件数</div><div class="kv-v mono">${formatBytes(m.file_size)} / ${m.entry_count} 个内部文件</div>
+      <div class="kv-k">作者</div><div class="kv-v">${esc(m.author || "-")}</div>
+      <div class="kv-k">版本</div><div class="kv-v">${esc(m.version || "-")}</div>
+      <div class="kv-k">修改时间</div><div class="kv-v mono">${formatTime(m.mtime)}</div>
+      <div class="kv-k">内容指纹</div><div class="kv-v mono">${esc((m.content_hash || "").slice(0, 16) || "-")}</div>
+    </div>
+
+    ${m.description ? `
+      <div class="field-group">
+        <label class="field-label">Mod 简介</label>
+        <div class="raw-code">${esc(m.description)}</div>
+      </div>` : ""}
+  `;
+
+  // Bind controls
+  body.querySelector("#insp-toggle").addEventListener("change", (e) => {
+    ctx.toggleMods([m.mod_key], e.target.checked);
+  });
+
+  body.querySelector("#insp-open-dir").addEventListener("click", async () => {
+    try {
+      await callApi("open_mod_location", [m.mod_key]);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  const wsBtn = body.querySelector("#insp-open-ws");
+  if (wsBtn) {
+    wsBtn.addEventListener("click", () => {
+      callApi("open_url", [`https://steamcommunity.com/sharedfiles/filedetails/?id=${m.workshop_id}`]).catch((e) => showToast(e.message, "error"));
+    });
+  }
+
+  const extBtn = body.querySelector("#insp-open-ext");
+  if (extBtn) {
+    extBtn.addEventListener("click", () => {
+      callApi("open_mod_external", [m.mod_key]).catch((e) => showToast(e.message, "error"));
+    });
+  }
+
+  const mapBtn = body.querySelector("#insp-launch-map");
+  if (mapBtn) {
+    mapBtn.addEventListener("click", async () => {
+      const mapName = body.querySelector("#insp-chapter-select").value;
+      try {
+        if (!m.enabled) {
+          await ctx.toggleMods([m.mod_key], true);
+        }
+        await callApi("launch_game", [mapName]);
+        showToast(`正在启动 L4D2 并直进地图 ${mapName}`);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  }
+
+  // Dynamic subcategory dropdown refresh
+  const catSel = body.querySelector("#insp-cat");
+  const subSel = body.querySelector("#insp-subcat");
+  catSel.addEventListener("change", () => {
+    const chosen = categories.find((c) => c.id === catSel.value);
+    const nextSubs = (chosen && chosen.subcategories) || {};
+    subSel.innerHTML =
+      `<option value="">自动 / 无</option>` +
+      Object.entries(nextSubs).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("");
+  });
+
+  // Tag editing
+  let currentTags = [...(m.tags || [])];
+  const tagsWrap = body.querySelector("#insp-tags-wrap");
+  const tagInput = body.querySelector("#insp-tag-input");
+  const renderTagPills = () => {
+    tagsWrap.innerHTML = currentTags
+      .map((t) => `<span class="tag-chip active" data-rm-tag="${esc(t)}">#${esc(t)} ✕</span>`)
+      .join("");
+  };
+  tagsWrap.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-rm-tag]");
+    if (!chip) return;
+    currentTags = currentTags.filter((t) => t !== chip.dataset.rmTag);
+    renderTagPills();
+  });
+  tagInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const val = tagInput.value.trim();
+      if (val && !currentTags.includes(val)) {
+        currentTags.push(val);
+        renderTagPills();
+      }
+      tagInput.value = "";
+    }
+  });
+
+  body.querySelector("#insp-save").addEventListener("click", async () => {
+    const newCat = catSel.value;
+    const newSub = subSel.value;
+    const patch = {
+      custom_title: body.querySelector("#insp-custom-title").value.trim(),
+      custom_category: newCat === m.auto_category ? "" : newCat,
+      custom_subcategory: newSub === m.auto_subcategory && newCat === m.auto_category ? "" : newSub,
+      notes: body.querySelector("#insp-notes").value,
+      favorite: body.querySelector("#insp-fav").checked,
+      safe_for_versus: body.querySelector("#insp-versus").checked,
+      bundle_id: body.querySelector("#insp-bundle").value.trim(),
+      tags: currentTags,
+    };
+    await ctx.updateMeta(m.mod_key, patch);
+    showToast("元数据已保存（未修改原 VPK 文件）");
+  });
+
+  body.querySelector("#insp-delete").addEventListener("click", () => {
+    openModal({
+      title: `确认删除「${m.display_title}」？`,
+      danger: true,
+      confirmText: "永久删除",
+      bodyHtml: `<p class="muted">将从磁盘永久删除 <code class="mono">${esc(m.filename)}</code>，此操作不可撤销。</p>`,
+      onConfirm: async () => {
+        setLoading(true, "正在删除...");
+        try {
+          const res = await callApi("delete_mods", [[m.mod_key]]);
+          ctx.closeInspector();
+          ctx.applyState(res.state);
+          showToast("文件已删除");
+        } catch (err) {
+          showToast(err.message, "error");
+        } finally {
+          setLoading(false);
+        }
+      },
+    });
+  });
+}
+
+function renderConflictsTab(ctx, m, body) {
+  const pairs = ((ctx.state.conflicts && ctx.state.conflicts.pairs) || []).filter(
+    (p) => p.winner === m.mod_key || p.loser === m.mod_key
+  );
+
+  if (!m.enabled) {
+    body.innerHTML = `<div class="empty-state"><div class="empty-icon">💤</div><div>当前 Mod 未启用，不参与冲突计算</div></div>`;
+    return;
+  }
+  if (pairs.length === 0) {
+    body.innerHTML = `<div class="empty-state"><div class="empty-icon">✅</div><div><strong>零冲突</strong></div><div class="muted">与当前所有已启用 Mod 没有任何文件路径重叠</div></div>`;
+    return;
+  }
+
+  body.innerHTML = pairs
+    .map((p) => {
+      const isWinner = p.winner === m.mod_key;
+      const otherKey = isWinner ? p.loser : p.winner;
+      const other = ctx.getMod(otherKey);
+      const otherTitle = other ? other.display_title : otherKey;
+      return `
+        <div class="conflict-card sev-${esc(p.severity)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span class="pill ${isWinner ? "pill-ok" : "pill-danger"}">
+              ${isWinner ? "🏆 本项覆盖对方" : "⚠ 被对方覆盖"}
+            </span>
+            <span class="muted mono">${p.file_count} 个文件</span>
+          </div>
+          <div style="font-weight:600;font-size:12.5px;">对方：${esc(otherTitle)}</div>
+          <div class="conflict-files">${p.files.map((f) => `<div>${esc(f)}</div>`).join("")}${p.truncated ? `<div class="muted">... 还有更多文件</div>` : ""}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${!isWinner ? `<button class="btn btn-primary btn-xs" data-act="swap" data-w="${esc(p.winner)}" data-l="${esc(p.loser)}">⬆ 置顶覆盖对方</button>` : ""}
+            <button class="btn btn-secondary btn-xs" data-act="${isWinner ? "disable_loser" : "disable_winner"}" data-w="${esc(p.winner)}" data-l="${esc(p.loser)}">禁用对方</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  body.onclick = async (e) => {
+    const btn = e.target.closest("button[data-act]");
+    if (!btn) return;
+    setLoading(true, "正在调整加载顺序...");
+    try {
+      const st = await callApi("resolve_conflict", [btn.dataset.act, btn.dataset.w, btn.dataset.l]);
+      ctx.applyState(st);
+      showToast("冲突处理已生效");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+}
+
+async function renderFilesTab(ctx, m, body) {
+  body.innerHTML = `<div class="empty-state"><div class="loading-spinner"></div><div>正在读取 VPK 目录树...</div></div>`;
+  try {
+    let data = inspectCache.get(m.mod_key);
+    if (!data) {
+      data = await callApi("inspect_mod", [m.mod_key]);
+      inspectCache.set(m.mod_key, data);
+    }
+
+    body.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span class="pill pill-cat">VPK v${data.vpk_version} · ${data.entry_count} 个文件</span>
+        <input id="tree-filter" class="text-input" style="max-width:190px;height:28px;" placeholder="过滤内部路径..." />
+      </div>
+      <div id="vpk-tree-host" class="vpk-tree"></div>
+      ${data.addoninfo_raw ? `
+        <details open>
+          <summary style="cursor:pointer;font-weight:600;margin-bottom:6px;">📄 addoninfo.txt 原文</summary>
+          <pre class="raw-code">${esc(data.addoninfo_raw)}</pre>
+        </details>` : ""}
+      ${(data.missions_raw || []).map((ms) => `
+        <details>
+          <summary style="cursor:pointer;font-weight:600;margin-bottom:6px;">🗺 ${esc(ms.path)}</summary>
+          <pre class="raw-code">${esc(ms.text)}</pre>
+        </details>`).join("")}
+    `;
+
+    const host = body.querySelector("#vpk-tree-host");
+    const renderTree = (filterText = "") => {
+      const q = filterText.trim().toLowerCase();
+      host.innerHTML = renderTreeNode(data.tree, q, 0);
+    };
+    renderTree("");
+
+    body.querySelector("#tree-filter").addEventListener("input", (e) => {
+      renderTree(e.target.value);
+    });
+
+    host.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-extract]");
+      if (!btn) return;
+      const entryPath = btn.dataset.extract;
+      try {
+        const res = await callApi("extract_vpk_entry", [m.mod_key, entryPath]);
+        if (!res.cancelled) {
+          showToast(`已提取到 ${res.extracted_to}`);
+        }
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  } catch (err) {
+    body.innerHTML = `<div class="empty-state"><div class="empty-icon">❌</div><div>读取 VPK 失败：${esc(err.message)}</div></div>`;
+  }
+}
+
+function renderTreeNode(node, query, depth) {
+  if (node.type === "file") {
+    if (query && !node.norm_path.includes(query)) return "";
+    return `
+      <div class="tree-file">
+        <span title="${esc(node.path)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📄 ${esc(node.name)}</span>
+        <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <span class="muted">${formatBytes(node.size)}</span>
+          <button class="btn btn-ghost btn-xs" style="height:20px;padding:0 6px;" data-extract="${esc(node.path)}" title="提取单个文件">提取</button>
+        </span>
+      </div>
+    `;
+  }
+
+  const childrenHtml = (node.children || []).map((c) => renderTreeNode(c, query, depth + 1)).filter(Boolean).join("");
+  if (query && !childrenHtml) return "";
+
+  const isOpen = depth < 2 || Boolean(query);
+  return `
+    <details class="tree-dir" ${isOpen ? "open" : ""}>
+      <summary>📁 ${esc(node.name)} <span class="muted">(${node.file_count} · ${formatBytes(node.size)})</span></summary>
+      <div class="tree-children">${childrenHtml}</div>
+    </details>
+  `;
+}

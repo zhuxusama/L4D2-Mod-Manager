@@ -1,0 +1,159 @@
+{
+  "categories": [
+    {
+      "id": "maps",
+      "label": "地图战役",
+      "icon": "map",
+      "order": 1,
+      "subcategories": {
+        "campaign": "战役/三方图",
+        "survival": "生存/清道夫"
+      }
+    },
+    {
+      "id": "survivors",
+      "label": "生还者",
+      "icon": "user",
+      "order": 2,
+      "subcategories": {
+        "nick": "Nick (尼克)",
+        "rochelle": "Rochelle (罗雪儿)",
+        "coach": "Coach (教练)",
+        "ellis": "Ellis (艾利斯)",
+        "bill": "Bill (比尔)",
+        "zoey": "Zoey (佐伊)",
+        "louis": "Louis (路易斯)",
+        "francis": "Francis (弗朗西斯)",
+        "common_survivor": "生还者通用/多人包"
+      }
+    },
+    {
+      "id": "weapons",
+      "label": "武器与补给",
+      "icon": "crosshair",
+      "order": 3,
+      "subcategories": {
+        "rifles": "步枪",
+        "shotguns": "霰弹枪",
+        "smgs": "冲锋枪",
+        "snipers": "狙击枪",
+        "pistols": "手枪/马格南",
+        "melee": "近战武器",
+        "throwables": "投掷物",
+        "meds": "医疗与补给",
+        "heavy": "重武器/榴弹"
+      }
+    },
+    {
+      "id": "infected",
+      "label": "感染者",
+      "icon": "skull",
+      "order": 4,
+      "subcategories": {
+        "tank": "Tank (坦克)",
+        "witch": "Witch (女巫)",
+        "hunter": "Hunter (猎手)",
+        "charger": "Charger (冲锋者)",
+        "smoker": "Smoker (烟鬼)",
+        "boomer": "Boomer (胖子)",
+        "spitter": "Spitter (口水)",
+        "jockey": "Jockey (猴子)",
+        "common_infected": "普通丧尸/多特感"
+      }
+    },
+    {
+      "id": "audio",
+      "label": "音效与语音",
+      "icon": "volume",
+      "order": 5,
+      "subcategories": {
+        "music": "背景音乐/坦克BGM",
+        "voice": "角色语音",
+        "sfx": "武器与环境音效"
+      }
+    },
+    {
+      "id": "scripts",
+      "label": "脚本与玩法",
+      "icon": "code",
+      "order": 6,
+      "subcategories": {
+        "vscript": "VScript/突变模式",
+        "weapon_script": "武器数值脚本",
+        "talker": "语音脚本 (Talker)"
+      }
+    },
+    {
+      "id": "ui",
+      "label": "HUD 与界面",
+      "icon": "layout",
+      "order": 7,
+      "subcategories": {
+        "hud": "HUD 布局",
+        "vgui": "菜单/图标/准星",
+        "fonts": "字体与本地化"
+      }
+    },
+    {
+      "id": "textures",
+      "label": "材质与光影",
+      "icon": "sparkles",
+      "order": 8,
+      "subcategories": {
+        "skybox": "天空盒/光影",
+        "particles": "粒子/特效/血迹",
+        "world": "环境与高清贴图"
+      }
+    },
+    {
+      "id": "props",
+      "label": "载具与道具",
+      "icon": "box",
+      "order": 9,
+      "subcategories": {
+        "vehicles": "载具/救援车",
+        "world_props": "场景道具"
+      }
+    },
+    {
+      "id": "other",
+      "label": "其他",
+      "icon": "folder",
+      "order": 99,
+      "subcategories": {}
+    }
+  ],
+  "path_rules": [
+    { "category": "survivors", "subcategory": "nick", "patterns": ["survivor_gambler", "gambler", "survivors/nick", "v_arms_gambler"] },
+    { "category": "survivors", "subcategory": "rochelle", "patterns": ["survivor_producer", "producer", "survivors/rochelle", "v_arms_producer"] },
+    { "category": "survivors", "subcategory": "coach", "patterns": ["survivor_coach", "survivors/coach", "v_arms_coach"] },
+    { "category": "survivors", "subcategory": "ellis", "patterns": ["survivor_mechanic", "mechanic", "survivors/ellis", "v_arms_mechanic"] },
+    { "category": "survivors", "subcategory": "bill", "patterns": ["survivor_namvet", "namvet", "survivors/bill", "v_arms_namvet"] },
+    { "category": "survivors", "subcategory": "zoey", "patterns": ["survivor_teenangst", "teenangst", "survivors/zoey", "v_arms_teenangst"] },
+    { "category": "survivors", "subcategory": "louis", "patterns": ["survivor_manager", "survivors/louis", "v_arms_manager"] },
+    { "category": "survivors", "subcategory": "francis", "patterns": ["survivor_biker", "survivors/francis", "v_arms_biker"] },
+
+    { "category": "infected", "subcategory": "tank", "patterns": ["infected/hulk", "hulk_dlc", "models/infected/hulk"] },
+    { "category": "infected", "subcategory": "witch", "patterns": ["infected/witch", "models/infected/witch"] },
+    { "category": "infected", "subcategory": "hunter", "patterns": ["infected/hunter", "models/infected/hunter"] },
+    { "category": "infected", "subcategory": "charger", "patterns": ["infected/charger", "models/infected/charger"] },
+    { "category": "infected", "subcategory": "smoker", "patterns": ["infected/smoker", "models/infected/smoker"] },
+    { "category": "infected", "subcategory": "boomer", "patterns": ["infected/boomer", "boomette", "models/infected/boomer"] },
+    { "category": "infected", "subcategory": "spitter", "patterns": ["infected/spitter", "models/infected/spitter"] },
+    { "category": "infected", "subcategory": "jockey", "patterns": ["infected/jockey", "models/infected/jockey"] },
+
+    { "category": "weapons", "subcategory": "melee", "patterns": ["weapons/melee/", "v_katana", "v_fireaxe", "v_crowbar", "v_machete", "v_cricket_bat", "v_baseball_bat", "v_frying_pan", "v_electric_guitar", "v_tonfa", "v_golfclub", "v_knife", "v_chainsaw", "v_pitchfork", "v_shovel"] },
+    { "category": "weapons", "subcategory": "rifles", "patterns": ["v_rifle", "w_rifle", "rifle_ak47", "rifle_desert", "rifle_sg552", "rifle_m60"] },
+    { "category": "weapons", "subcategory": "shotguns", "patterns": ["v_pumpshotgun", "v_shotgun", "v_autoshotgun", "w_shotgun", "shotgun_chrome", "shotgun_spas"] },
+    { "category": "weapons", "subcategory": "smgs", "patterns": ["v_smg", "w_smg", "smg_silenced", "smg_mp5", "v_silenced_smg"] },
+    { "category": "weapons", "subcategory": "snipers", "patterns": ["v_sniper", "v_huntingrifle", "v_snip_", "w_sniper", "sniper_military", "sniper_awp", "sniper_scout"] },
+    { "category": "weapons", "subcategory": "pistols", "patterns": ["v_pistol", "v_dual_pistol", "v_desert_eagle", "w_pistol", "pistol_magnum"] },
+    { "category": "weapons", "subcategory": "throwables", "patterns": ["v_molotov", "v_pipebomb", "v_bile_flask", "eq_molotov", "eq_pipebomb", "eq_bile_flask"] },
+    { "category": "weapons", "subcategory": "meds", "patterns": ["v_medkit", "v_painpills", "v_adrenaline", "v_defibrillator", "eq_medkit", "eq_painpills", "eq_adrenaline", "eq_defibrillator", "eq_ammopack", "upgradepack"] },
+    { "category": "weapons", "subcategory": "heavy", "patterns": ["v_grenade_launcher", "w_grenade_launcher", "v_m60"] },
+
+    { "category": "props", "subcategory": "vehicles", "patterns": ["models/props_vehicles/", "materials/models/props_vehicles/"] },
+    { "category": "textures", "subcategory": "skybox", "patterns": ["materials/skybox/", "materials/correction/"] },
+    { "category": "textures", "subcategory": "particles", "patterns": ["particles/", "materials/particle/", "materials/effects/", "materials/decals/"] }
+  ]
+}
