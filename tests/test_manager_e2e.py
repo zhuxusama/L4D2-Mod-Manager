@@ -15,7 +15,7 @@ def _setup_fake_l4d2(tmp_path: Path) -> tuple[Path, ModManagerService]:
     ws = addons / "workshop"
     ws.mkdir(parents=True)
 
-    # 1. Katana mod A (workshop) — conflicts with Katana mod B
+    # 1. Katana mod A (workshop) — conflicts with Katana mod B; includes Steam sibling cover .jpg
     build_synthetic_vpk(
         ws / "100001.vpk",
         {
@@ -24,6 +24,7 @@ def _setup_fake_l4d2(tmp_path: Path) -> tuple[Path, ModManagerService]:
             "materials/models/katana/skin.vtf": b"SKIN_A",
         },
     )
+    (ws / "100001.jpg").write_bytes(b"\xff\xd8\xff\xe0FAKE_JPEG_THUMBNAIL_BYTES")
 
     # 2. Katana mod B (local) — conflicts with Katana mod A on v_katana.mdl
     build_synthetic_vpk(
@@ -119,9 +120,10 @@ def test_full_manager_lifecycle(tmp_path: Path) -> None:
         state = r2["state"]
         by_key = {m["mod_key"]: m for m in state["mods"]}
 
-        # Auto-classification + multi-part map resource promotion
+        # Auto-classification + sibling workshop .jpg cover + multi-part map resource promotion
         assert by_key["workshop/100001.vpk"]["category"] == "weapons"
         assert by_key["workshop/100001.vpk"]["subcategory"] == "melee"
+        assert by_key["workshop/100001.vpk"]["thumb_file"].startswith("vpk_")
         assert by_key["workshop/200002.vpk"]["category"] == "survivors"
         assert by_key["workshop/200002.vpk"]["subcategory"] == "zoey"
         assert by_key["admin_system.vpk"]["has_vscript"] is True

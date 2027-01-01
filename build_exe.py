@@ -21,6 +21,8 @@ def main() -> int:
         "--noconfirm",
         "--clean",
         "--windowed",
+        "--icon",
+        str(ROOT / "l4d2_mm" / "ui" / "assets" / "app.ico"),
         "--name",
         "L4D2-Mod-Manager",
         "--add-data",

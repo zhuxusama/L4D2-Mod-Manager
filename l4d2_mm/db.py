@@ -211,6 +211,14 @@ class Database:
                     (storage_location, abs_path, mod_key),
                 )
 
+    def update_mod_thumb(self, mod_key: str, thumb_file: str) -> None:
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE mods SET thumb_file = ? WHERE mod_key = ?",
+                    (thumb_file, mod_key),
+                )
+
     def update_mod_classification(
         self, mod_key: str, auto_category: str, auto_subcategory: str, bundle_auto_key: str
     ) -> None:

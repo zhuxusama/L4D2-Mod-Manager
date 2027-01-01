@@ -52,6 +52,31 @@ def _save_thumbnail(raw_bytes: bytes, dest_path: Path, max_dim: int = 420) -> st
         return ""
 
 
+def _find_sibling_cover(vpk_path: Path, l4d2_path: Path, workshop_id: str) -> Path | None:
+    """Locate Steam Workshop sibling cover image (<id>.jpg) or local sibling (<stem>.jpg/.png)."""
+    candidates = [
+        vpk_path.with_suffix(".jpg"),
+        vpk_path.with_suffix(".jpeg"),
+        vpk_path.with_suffix(".png"),
+    ]
+    if workshop_id:
+        ws_dir = l4d2_path / "addons" / "workshop"
+        candidates.extend(
+            [
+                ws_dir / f"{workshop_id}.jpg",
+                ws_dir / f"{workshop_id}.jpeg",
+                ws_dir / f"{workshop_id}.png",
+            ]
+        )
+    for cand in candidates:
+        try:
+            if cand.is_file() and cand.stat().st_size > 0:
+                return cand
+        except OSError:
+            continue
+    return None
+
+
 def _discover_vpk_files(l4d2_dir: Path, vault_dir: Path | None) -> list[dict[str, Any]]:
     """Collect all VPK files across active addons/ and optional isolation vault/."""
     discovered: dict[str, dict[str, Any]] = {}
@@ -160,12 +185,23 @@ class ModScanner:
             ):
                 if prev["storage_location"] != item["storage_location"] or prev["abs_path"] != item["abs_path"]:
                     self.db.update_mod_location(mod_key, item["storage_location"], item["abs_path"])
+                # Backfill sibling Steam Workshop <id>.jpg cover if DB row had no thumbnail yet
+                if not prev["thumb_file"]:
+                    sib = _find_sibling_cover(vpk_path, l4d2_path, item["workshop_id"])
+                    if sib is not None:
+                        try:
+                            thumb_id = hashlib.sha1(mod_key.encode("utf-8")).hexdigest()[:16]
+                            tf = _save_thumbnail(sib.read_bytes(), self.thumbs_dir / f"vpk_{thumb_id}.jpg")
+                            if tf:
+                                self.db.update_mod_thumb(mod_key, tf)
+                        except OSError:
+                            pass
                 cached_count += 1
                 if progress_cb and (idx % 25 == 0 or idx == total):
                     progress_cb(idx, total, item["filename"])
                 continue
 
-            record, entries = self._parse_single_vpk(item, st.st_size, st.st_mtime)
+            record, entries = self._parse_single_vpk(item, st.st_size, st.st_mtime, l4d2_path)
             self.db.upsert_mod(record, entries)
             if record["parse_status"] == "ok":
                 parsed_count += 1
@@ -193,6 +229,7 @@ class ModScanner:
         item: dict[str, Any],
         file_size: int,
         mtime: float,
+        l4d2_path: Path,
     ) -> tuple[dict[str, Any], list[tuple[str, int]]]:
         vpk_path: Path = item["path_obj"]
         now = time.time()
@@ -273,16 +310,23 @@ class ModScanner:
             )
             chapters = [{"map": m, "name": m} for m in bsp_maps]
 
-        # 3. Thumbnail extraction (addonimage.jpg or addonimage.png)
+        # 3. Thumbnail extraction: prefer embedded addonimage, fallback to Steam sibling <id>.jpg
         thumb_file = ""
+        thumb_id = hashlib.sha1(item["mod_key"].encode("utf-8")).hexdigest()[:16]
         img_entry = arc.get_entry("addonimage.jpg") or arc.get_entry("addonimage.png")
         if img_entry is not None and img_entry.total_size > 0:
             try:
                 raw_img = arc.read_entry_bytes(img_entry)
-                thumb_id = hashlib.sha1(item["mod_key"].encode("utf-8")).hexdigest()[:16]
                 thumb_file = _save_thumbnail(raw_img, self.thumbs_dir / f"vpk_{thumb_id}.jpg")
             except Exception:
                 thumb_file = ""
+        if not thumb_file:
+            sib = _find_sibling_cover(vpk_path, l4d2_path, item["workshop_id"])
+            if sib is not None:
+                try:
+                    thumb_file = _save_thumbnail(sib.read_bytes(), self.thumbs_dir / f"vpk_{thumb_id}.jpg")
+                except Exception:
+                    thumb_file = ""
 
         # 4. Classification & multi-part stem
         cls = self.classifier.classify(

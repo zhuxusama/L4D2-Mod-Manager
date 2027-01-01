@@ -9,7 +9,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
+import os
 import sys
 import threading
 import webbrowser
@@ -17,6 +19,7 @@ from pathlib import Path
 
 from l4d2_mm import __app_name__, __version__
 from l4d2_mm.api.bridge import ApiBridge
+from l4d2_mm.config import UI_DIR
 from l4d2_mm.server import LocalAssetServer
 from l4d2_mm.service import ModManagerService
 
@@ -88,7 +91,16 @@ def main(argv: list[str] | None = None) -> int:
             service.close()
         return 0
 
+    if os.name == "nt":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("zhuxusama.L4D2ModManager.1")
+        except Exception:
+            pass
+
     import webview
+
+    icon_file = UI_DIR / "assets" / "app.ico"
+    icon_arg = str(icon_file) if icon_file.is_file() else None
 
     window = webview.create_window(
         title=f"{__app_name__} v{__version__}",
@@ -108,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
             def _auto_close() -> None:
                 import time
 
-                time.sleep(1.2)
+                time.sleep(1.5)
                 try:
                     title = window.evaluate_js("document.title")
                     root_ok = window.evaluate_js("Boolean(document.getElementById('app-root'))")
@@ -121,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     window.events.loaded += _on_loaded
 
     try:
-        webview.start(debug=args.debug)
+        webview.start(debug=args.debug, icon=icon_arg)
     finally:
         server.stop()
         service.close()
