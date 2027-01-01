@@ -57,11 +57,12 @@ def _attach_file_drop_handler(window, service: ModManagerService) -> None:
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    # IMPORTANT: Only attach Python DOMEventHandler on 'drop' (fires once on OS file release).
+    # Never attach Python handlers to dragenter/dragover — continuous dragover IPC floods
+    # WebView2's UI thread and freezes the window! dragover prevention is handled purely in JS.
     try:
         doc = window.dom.document
-        doc.events.dragenter += DOMEventHandler(on_drag, prevent_default=True, stop_propagation=True)
-        doc.events.dragover += DOMEventHandler(on_drag, prevent_default=True, stop_propagation=True)
-        doc.events.drop += DOMEventHandler(on_drop, prevent_default=True, stop_propagation=True)
+        doc.events.drop += DOMEventHandler(on_drop, prevent_default=True, stop_propagation=False)
     except Exception:
         pass
 

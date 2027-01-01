@@ -1,0 +1,87 @@
+{
+  "groups": [
+    { "id": "survivors", "label": "生还者", "order": 1 },
+    { "id": "infected", "label": "感染者", "order": 2 },
+    { "id": "weapons", "label": "武器与近战", "order": 3 },
+    { "id": "items", "label": "投掷与医疗", "order": 4 },
+    { "id": "system", "label": "系统与扩展", "order": 5 },
+    { "id": "custom", "label": "自定义槽位", "order": 6 }
+  ],
+  "slots": [
+    { "id": "nick", "group": "survivors", "name": "Nick", "cn": "尼克", "tag": "L4D2", "exclusive": true, "color": "#2563eb", "patterns": ["survivor_gambler", "v_arms_gambler", "s_panel_gambler", "s_panel_lobby_gambler", "select_gambler", "survivors/nick", "voice/gambler/"] },
+    { "id": "rochelle", "group": "survivors", "name": "Rochelle", "cn": "罗雪儿", "tag": "L4D2", "exclusive": true, "color": "#db2777", "patterns": ["survivor_producer", "v_arms_producer", "s_panel_producer", "s_panel_lobby_producer", "select_producer", "survivors/rochelle", "voice/producer/"] },
+    { "id": "coach", "group": "survivors", "name": "Coach", "cn": "教练", "tag": "L4D2", "exclusive": true, "color": "#d97706", "patterns": ["survivor_coach", "v_arms_coach", "s_panel_coach", "s_panel_lobby_coach", "select_coach", "survivors/coach", "voice/coach/"] },
+    { "id": "ellis", "group": "survivors", "name": "Ellis", "cn": "艾利斯", "tag": "L4D2", "exclusive": true, "color": "#ea580c", "patterns": ["survivor_mechanic", "v_arms_mechanic", "s_panel_mechanic", "s_panel_lobby_mechanic", "select_mechanic", "survivors/ellis", "voice/mechanic/"] },
+    { "id": "bill", "group": "survivors", "name": "Bill", "cn": "比尔", "tag": "L4D1", "exclusive": true, "color": "#15803d", "patterns": ["survivor_namvet", "v_arms_namvet", "s_panel_namvet", "s_panel_lobby_namvet", "select_namvet", "survivors/bill", "voice/namvet/"] },
+    { "id": "zoey", "group": "survivors", "name": "Zoey", "cn": "佐伊", "tag": "L4D1", "exclusive": true, "color": "#e11d48", "patterns": ["survivor_teenangst", "v_arms_teenangst", "s_panel_teenangst", "s_panel_lobby_teenangst", "select_teenangst", "survivors/zoey", "voice/teenangst/"] },
+    { "id": "louis", "group": "survivors", "name": "Louis", "cn": "路易斯", "tag": "L4D1", "exclusive": true, "color": "#0284c7", "patterns": ["survivor_manager", "v_arms_manager", "s_panel_manager", "s_panel_lobby_manager", "select_manager", "survivors/louis", "voice/manager/"] },
+    { "id": "francis", "group": "survivors", "name": "Francis", "cn": "弗朗西斯", "tag": "L4D1", "exclusive": true, "color": "#4f46e5", "patterns": ["survivor_biker", "v_arms_biker", "s_panel_biker", "s_panel_lobby_biker", "select_biker", "survivors/francis", "voice/biker/"] },
+
+    { "id": "tank", "group": "infected", "name": "Tank", "cn": "坦克", "tag": "特感", "exclusive": true, "color": "#b91c1c", "patterns": ["infected/hulk", "hulk_dlc", "models/infected/hulk", "sound/player/tank/"] },
+    { "id": "witch", "group": "infected", "name": "Witch", "cn": "女巫", "tag": "特感", "exclusive": true, "color": "#9333ea", "patterns": ["infected/witch", "models/infected/witch", "sound/npc/witch/"] },
+    { "id": "hunter", "group": "infected", "name": "Hunter", "cn": "猎手", "tag": "特感", "exclusive": true, "color": "#dc2626", "patterns": ["infected/hunter", "models/infected/hunter", "sound/player/hunter/"] },
+    { "id": "charger", "group": "infected", "name": "Charger", "cn": "冲锋者/牛", "tag": "特感", "exclusive": true, "color": "#b45309", "patterns": ["infected/charger", "models/infected/charger", "sound/player/charger/"] },
+    { "id": "smoker", "group": "infected", "name": "Smoker", "cn": "烟鬼", "tag": "特感", "exclusive": true, "color": "#16a34a", "patterns": ["infected/smoker", "models/infected/smoker", "sound/player/smoker/"] },
+    { "id": "boomer", "group": "infected", "name": "Boomer", "cn": "胖子", "tag": "特感", "exclusive": true, "color": "#65a30d", "patterns": ["infected/boomer", "boomette", "models/infected/boomer", "sound/player/boomer/"] },
+    { "id": "spitter", "group": "infected", "name": "Spitter", "cn": "口水", "tag": "特感", "exclusive": true, "color": "#10b981", "patterns": ["infected/spitter", "models/infected/spitter", "sound/player/spitter/"] },
+    { "id": "jockey", "group": "infected", "name": "Jockey", "cn": "猴子", "tag": "特感", "exclusive": true, "color": "#ca8a04", "patterns": ["infected/jockey", "models/infected/jockey", "sound/player/jockey/"] },
+    { "id": "common_infected", "group": "infected", "name": "Common", "cn": "普通丧尸", "tag": "丧尸", "exclusive": false, "color": "#52525b", "patterns": ["infected/common", "models/infected/common_", "materials/models/infected/common/"] },
+
+    { "id": "m16", "group": "weapons", "name": "M16", "cn": "M16 步枪", "tag": "步枪", "exclusive": true, "color": "#0f766e", "patterns": ["v_rifle.", "w_rifle_m16a2", "weapon_rifle.txt", "rifle_m16", "v_rifle_m16"] },
+    { "id": "ak47", "group": "weapons", "name": "AK-47", "cn": "AK-47 步枪", "tag": "步枪", "exclusive": true, "color": "#b45309", "patterns": ["rifle_ak47", "v_rifle_ak47", "w_rifle_ak47"] },
+    { "id": "scar", "group": "weapons", "name": "SCAR", "cn": "SCAR 三连发", "tag": "步枪", "exclusive": true, "color": "#a16207", "patterns": ["rifle_desert", "v_desert_rifle", "w_desert_rifle"] },
+    { "id": "sg552", "group": "weapons", "name": "SG552", "cn": "SG552 步枪", "tag": "步枪", "exclusive": true, "color": "#0369a1", "patterns": ["rifle_sg552", "v_rif_sg552", "w_rif_sg552"] },
+    { "id": "m60", "group": "weapons", "name": "M60", "cn": "M60 重机枪", "tag": "重武器", "exclusive": true, "color": "#9a3412", "patterns": ["rifle_m60", "v_m60", "w_m60"] },
+
+    { "id": "pumpshotgun", "group": "weapons", "name": "Pump Shotgun", "cn": "木喷霰弹", "tag": "霰弹", "exclusive": true, "color": "#92400e", "patterns": ["v_pumpshotgun", "w_pumpshotgun_a", "weapon_pumpshotgun"] },
+    { "id": "shotgun_chrome", "group": "weapons", "name": "Chrome Shotgun", "cn": "铁喷霰弹", "tag": "霰弹", "exclusive": true, "color": "#475569", "patterns": ["v_shotgun.", "shotgun_chrome", "w_shotgun."] },
+    { "id": "autoshotgun", "group": "weapons", "name": "Auto Shotgun", "cn": "战术连喷", "tag": "霰弹", "exclusive": true, "color": "#334155", "patterns": ["v_autoshotgun", "w_autoshot_m4super", "weapon_autoshotgun"] },
+    { "id": "shotgun_spas", "group": "weapons", "name": "SPAS-12", "cn": "SPAS 警喷", "tag": "霰弹", "exclusive": true, "color": "#1e293b", "patterns": ["shotgun_spas", "v_shotgun_spas", "w_shotgun_spas"] },
+
+    { "id": "smg", "group": "weapons", "name": "UZI", "cn": "UZI 冲锋枪", "tag": "冲锋", "exclusive": true, "color": "#1d4ed8", "patterns": ["v_smg.", "w_smg_uzi", "weapon_smg.txt"] },
+    { "id": "smg_silenced", "group": "weapons", "name": "Silenced SMG", "cn": "消音冲锋枪", "tag": "冲锋", "exclusive": true, "color": "#4338ca", "patterns": ["smg_silenced", "v_silenced_smg", "w_smg_a"] },
+    { "id": "smg_mp5", "group": "weapons", "name": "MP5", "cn": "MP5 冲锋枪", "tag": "冲锋", "exclusive": true, "color": "#3730a3", "patterns": ["smg_mp5", "v_smg_mp5", "w_smg_mp5"] },
+
+    { "id": "hunting_rifle", "group": "weapons", "name": "Hunting Rifle", "cn": "木狙 / 猎枪", "tag": "狙击", "exclusive": true, "color": "#78350f", "patterns": ["hunting_rifle", "v_huntingrifle", "w_sniper_mini14"] },
+    { "id": "sniper_military", "group": "weapons", "name": "Military Sniper", "cn": "30发军狙", "tag": "狙击", "exclusive": true, "color": "#166534", "patterns": ["sniper_military", "v_sniper_reference", "w_sniper_military"] },
+    { "id": "sniper_scout", "group": "weapons", "name": "Scout", "cn": "鸟狙", "tag": "狙击", "exclusive": true, "color": "#0e7490", "patterns": ["sniper_scout", "v_snip_scout", "w_snip_scout"] },
+    { "id": "sniper_awp", "group": "weapons", "name": "AWP", "cn": "AWP 狙击枪", "tag": "狙击", "exclusive": true, "color": "#15803d", "patterns": ["sniper_awp", "v_snip_awp", "w_snip_awp"] },
+
+    { "id": "pistol", "group": "weapons", "name": "Pistol", "cn": "手枪 / 双枪", "tag": "副武器", "exclusive": true, "color": "#57534e", "patterns": ["v_pistol", "v_dual_pistol", "w_pistol_a", "w_pistol_b", "weapon_pistol.txt"] },
+    { "id": "deagle", "group": "weapons", "name": "Magnum", "cn": "马格南沙鹰", "tag": "副武器", "exclusive": true, "color": "#b91c1c", "patterns": ["desert_eagle", "pistol_magnum", "v_desert_eagle", "w_desert_eagle"] },
+    { "id": "grenade_launcher", "group": "weapons", "name": "Grenade Launcher", "cn": "榴弹发射器", "tag": "重武器", "exclusive": true, "color": "#c2410c", "patterns": ["grenade_launcher", "v_grenade_launcher", "w_grenade_launcher"] },
+
+    { "id": "katana", "group": "weapons", "name": "Katana", "cn": "武士刀", "tag": "近战", "exclusive": true, "color": "#be123c", "patterns": ["v_katana", "w_katana", "melee/katana", "katana.mdl"] },
+    { "id": "fireaxe", "group": "weapons", "name": "Fireaxe", "cn": "消防斧", "tag": "近战", "exclusive": true, "color": "#dc2626", "patterns": ["v_fireaxe", "w_fireaxe", "melee/fireaxe", "fireaxe.mdl"] },
+    { "id": "machete", "group": "weapons", "name": "Machete", "cn": "砍刀", "tag": "近战", "exclusive": true, "color": "#475569", "patterns": ["v_machete", "w_machete", "melee/machete", "machete.mdl"] },
+    { "id": "crowbar", "group": "weapons", "name": "Crowbar", "cn": "撬棍", "tag": "近战", "exclusive": true, "color": "#991b1b", "patterns": ["v_crowbar", "w_crowbar", "melee/crowbar", "crowbar.mdl"] },
+    { "id": "baseball_bat", "group": "weapons", "name": "Baseball Bat", "cn": "棒球棍", "tag": "近战", "exclusive": true, "color": "#a16207", "patterns": ["v_bat", "w_bat", "baseball_bat"] },
+    { "id": "cricket_bat", "group": "weapons", "name": "Cricket Bat", "cn": "板球拍", "tag": "近战", "exclusive": true, "color": "#b45309", "patterns": ["cricket_bat", "v_cricket_bat", "w_cricket_bat"] },
+    { "id": "frying_pan", "group": "weapons", "name": "Frying Pan", "cn": "平底锅", "tag": "近战", "exclusive": true, "color": "#374151", "patterns": ["frying_pan", "v_frying_pan", "w_frying_pan"] },
+    { "id": "electric_guitar", "group": "weapons", "name": "Guitar", "cn": "电吉他", "tag": "近战", "exclusive": true, "color": "#7c3aed", "patterns": ["electric_guitar", "v_electric_guitar", "w_electric_guitar"] },
+    { "id": "tonfa", "group": "weapons", "name": "Tonfa", "cn": "警棍", "tag": "近战", "exclusive": true, "color": "#1d4ed8", "patterns": ["v_tonfa", "w_tonfa", "tonfa.mdl"] },
+    { "id": "golfclub", "group": "weapons", "name": "Golf Club", "cn": "高尔夫球杆", "tag": "近战", "exclusive": true, "color": "#047857", "patterns": ["golfclub", "v_golfclub", "w_golfclub"] },
+    { "id": "knife", "group": "weapons", "name": "Knife", "cn": "军刀", "tag": "近战", "exclusive": true, "color": "#52525b", "patterns": ["v_knife_t", "w_knife_t", "melee/knife"] },
+    { "id": "pitchfork", "group": "weapons", "name": "Pitchfork", "cn": "干草叉", "tag": "近战", "exclusive": true, "color": "#854d0e", "patterns": ["pitchfork", "v_pitchfork", "w_pitchfork"] },
+    { "id": "shovel", "group": "weapons", "name": "Shovel", "cn": "铁铲", "tag": "近战", "exclusive": true, "color": "#713f12", "patterns": ["v_shovel", "w_shovel", "shovel.mdl"] },
+    { "id": "chainsaw", "group": "weapons", "name": "Chainsaw", "cn": "电锯", "tag": "近战", "exclusive": true, "color": "#c2410c", "patterns": ["v_chainsaw", "w_chainsaw", "chainsaw.mdl"] },
+
+    { "id": "medkit", "group": "items", "name": "Medkit", "cn": "医疗包", "tag": "医疗", "exclusive": true, "color": "#16a34a", "patterns": ["v_medkit", "w_eq_medkit", "eq_medkit", "first_aid_kit"] },
+    { "id": "painpills", "group": "items", "name": "Pain Pills", "cn": "止痛药", "tag": "医疗", "exclusive": true, "color": "#0284c7", "patterns": ["v_painpills", "w_eq_painpills", "eq_painpills"] },
+    { "id": "adrenaline", "group": "items", "name": "Adrenaline", "cn": "肾上腺素", "tag": "医疗", "exclusive": true, "color": "#ea580c", "patterns": ["v_adrenaline", "w_eq_adrenaline", "eq_adrenaline"] },
+    { "id": "defib", "group": "items", "name": "Defibrillator", "cn": "电击器", "tag": "医疗", "exclusive": true, "color": "#0891b2", "patterns": ["v_defibrillator", "w_eq_defibrillator", "eq_defibrillator"] },
+    { "id": "molotov", "group": "items", "name": "Molotov", "cn": "燃烧瓶", "tag": "投掷", "exclusive": true, "color": "#dc2626", "patterns": ["v_molotov", "w_eq_molotov", "eq_molotov"] },
+    { "id": "pipebomb", "group": "items", "name": "Pipe Bomb", "cn": "土制炸弹", "tag": "投掷", "exclusive": true, "color": "#d97706", "patterns": ["v_pipebomb", "w_eq_pipebomb", "eq_pipebomb"] },
+    { "id": "bile", "group": "items", "name": "Bile Jar", "cn": "胆汁瓶", "tag": "投掷", "exclusive": true, "color": "#65a30d", "patterns": ["v_bile_flask", "w_eq_bile_flask", "eq_bile_flask", "vomitjar"] },
+    { "id": "upgradepack", "group": "items", "name": "Ammo Pack", "cn": "弹药升级包", "tag": "补给", "exclusive": true, "color": "#7c3aed", "patterns": ["upgradepack", "eq_incendiary_ammopack", "eq_explosive_ammopack"] },
+
+    { "id": "maps", "group": "system", "name": "Campaigns", "cn": "地图战役", "tag": "系统", "exclusive": false, "color": "#15803d", "patterns": [] },
+    { "id": "ui", "group": "system", "name": "UI / HUD", "cn": "界面与 HUD", "tag": "系统", "exclusive": false, "color": "#2563eb", "patterns": [] },
+    { "id": "sprays", "group": "system", "name": "Sprays", "cn": "喷漆图案", "tag": "系统", "exclusive": false, "color": "#db2777", "patterns": [] },
+    { "id": "audio", "group": "system", "name": "Audio / BGM", "cn": "音效与音乐", "tag": "系统", "exclusive": false, "color": "#9333ea", "patterns": [] },
+    { "id": "textures", "group": "system", "name": "Textures / FX", "cn": "材质与特效", "tag": "系统", "exclusive": false, "color": "#0891b2", "patterns": [] },
+    { "id": "scripts", "group": "system", "name": "Scripts", "cn": "脚本与玩法", "tag": "系统", "exclusive": false, "color": "#0f766e", "patterns": [] },
+    { "id": "props", "group": "system", "name": "Vehicles & Props", "cn": "载具与道具", "tag": "系统", "exclusive": false, "color": "#b45309", "patterns": [] },
+    { "id": "other", "group": "system", "name": "Other", "cn": "其他 / 通用", "tag": "系统", "exclusive": false, "color": "#475569", "patterns": [] }
+  ]
+}

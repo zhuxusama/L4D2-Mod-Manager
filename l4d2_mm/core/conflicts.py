@@ -8,7 +8,7 @@ Respects Left 4 Dead 2's load order semantics:
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any
+from typing import Any, Callable
 
 IGNORED_CONFLICT_PATHS: frozenset[str] = frozenset(
     {
@@ -40,6 +40,7 @@ def detect_conflicts(
     enabled_order: list[str],
     mod_entries_map: dict[str, list[str]],
     max_files_per_pair: int = 300,
+    label_fn: Callable[[list[str]], str] | None = None,
 ) -> dict[str, Any]:
     """Compute exact file-level conflicts across enabled mods.
 
@@ -117,10 +118,72 @@ def detect_conflicts(
             "partners": sorted(mod_partners[mk], key=lambda k: rank.get(k, 999999)),
         }
 
+    # Build visual Conflict Groups (connected components of mutually conflicting mods)
+    # so e.g. 4 mods fighting over Louis collapse from 6 pairwise cards into 1 intuitive group!
+    parent: dict[str, str] = {mk: mk for mk in conflicting_mods}
+
+    def _find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: str, b: str) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for p in pairs_out:
+        _union(p["winner"], p["loser"])
+
+    comp_members: dict[str, set[str]] = defaultdict(set)
+    comp_files: dict[str, set[str]] = defaultdict(set)
+    comp_sev: dict[str, str] = {}
+
+    for p in pairs_out:
+        root = _find(p["winner"])
+        comp_members[root].add(p["winner"])
+        comp_members[root].add(p["loser"])
+        comp_files[root].update(p["files"])
+        prev_sev = comp_sev.get(root, "low")
+        if severity_rank[p["severity"]] > severity_rank[prev_sev]:
+            comp_sev[root] = p["severity"]
+
+    groups_out: list[dict[str, Any]] = []
+    for root, members_set in comp_members.items():
+        ordered_members = sorted(members_set, key=lambda k: rank.get(k, 999999))
+        files_sorted = sorted(comp_files[root])
+        label = label_fn(files_sorted) if label_fn else f"共享资源冲突 ({len(files_sorted)} 文件)"
+        groups_out.append(
+            {
+                "group_id": f"cg_{rank.get(ordered_members[0], 0)}_{len(ordered_members)}",
+                "label": label,
+                "severity": comp_sev.get(root, "medium"),
+                "members": [
+                    {
+                        "mod_key": mk,
+                        "rank": rank.get(mk, 0),
+                        "is_winner": i == 0,
+                    }
+                    for i, mk in enumerate(ordered_members)
+                ],
+                "member_keys": ordered_members,
+                "file_count": len(files_sorted),
+                "files": files_sorted[:200],
+                "truncated": len(files_sorted) > 200,
+            }
+        )
+
+    groups_out.sort(
+        key=lambda g: (-severity_rank[g["severity"]], -len(g["members"]), -g["file_count"])
+    )
+
     return {
         "conflicting_file_count": conflicting_files_total,
         "conflicting_mod_count": len(conflicting_mods),
         "pair_count": len(pairs_out),
+        "group_count": len(groups_out),
         "mod_summary": mod_summary,
         "pairs": pairs_out,
+        "groups": groups_out,
     }

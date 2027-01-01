@@ -8,18 +8,28 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 
 _MULTI_DIR_RE = re.compile(r"^(.+)_dir\.vpk$", re.IGNORECASE)
+_PROC_CACHE: tuple[float, bool] = (0.0, False)
 
 
 class GameRunningError(RuntimeError):
     """Raised when attempting physical VPK moves while Left 4 Dead 2 is running."""
 
 
-def is_l4d2_running() -> bool:
-    """Return True if left4dead2.exe is currently running on Windows."""
+def is_l4d2_running(fresh: bool = False) -> bool:
+    """Return True if left4dead2.exe is currently running on Windows.
+
+    Uses a short 3-second TTL cache for UI status checks so every click stays instant;
+    destructive/physical file moves pass fresh=True for an immediate check.
+    """
+    global _PROC_CACHE
     if os.name != "nt":
         return False
+    now = time.monotonic()
+    if not fresh and (now - _PROC_CACHE[0]) < 3.0:
+        return _PROC_CACHE[1]
     try:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         out = subprocess.check_output(
@@ -28,9 +38,11 @@ def is_l4d2_running() -> bool:
             creationflags=creationflags,
             timeout=3,
         )
-        return b"left4dead2.exe" in out.lower()
+        running = b"left4dead2.exe" in out.lower()
     except Exception:
-        return False
+        running = False
+    _PROC_CACHE = (now, running)
+    return running
 
 
 def _collect_vpk_and_chunks(vpk_path: Path) -> list[Path]:
@@ -65,7 +77,7 @@ class VaultManager:
 
     def move_to_vault(self, mod_key: str, use_hardlink: bool = False) -> Path:
         """Isolate a mod out of addons/ so L4D2 will not even scan it at startup."""
-        if is_l4d2_running():
+        if is_l4d2_running(fresh=True):
             raise GameRunningError("检测到《求生之路2》正在运行，请先退出游戏后再进行隔离/移动操作，避免文件被占用。")
 
         src = self.active_path_for(mod_key)
@@ -94,7 +106,7 @@ class VaultManager:
 
     def restore_from_vault(self, mod_key: str, use_hardlink: bool = False) -> Path:
         """Bring a vaulted mod back into addons/ (atomic move or zero-copy NTFS hardlink)."""
-        if is_l4d2_running():
+        if is_l4d2_running(fresh=True):
             raise GameRunningError("检测到《求生之路2》正在运行，请先退出游戏后再进行恢复操作。")
 
         src = self.vault_path_for(mod_key)
@@ -128,7 +140,7 @@ class VaultManager:
 
     def delete_mod_files(self, mod_key: str) -> list[str]:
         """Permanently delete both active and vaulted copies (including multi-archive chunks)."""
-        if is_l4d2_running():
+        if is_l4d2_running(fresh=True):
             raise GameRunningError("检测到《求生之路2》正在运行，请先退出游戏后再删除 Mod 文件。")
         deleted: list[str] = []
         for root_path in (self.active_path_for(mod_key), self.vault_path_for(mod_key)):

@@ -38,6 +38,7 @@ from l4d2_mm.core.profiles import (
     parse_imported_profile_json,
 )
 from l4d2_mm.core.scanner import ModScanner
+from l4d2_mm.core.slots import SlotRegistry
 from l4d2_mm.core.vault import VaultManager, is_l4d2_running
 from l4d2_mm.core.vdf_parser import decode_text_bytes
 from l4d2_mm.core.vpk_reader import VPKArchive
@@ -63,6 +64,7 @@ class ModManagerService:
         self.backups_dir = backups_dir or get_backups_dir()
         self.db = Database(self.db_path)
         self.classifier = ModClassifier()
+        self.slots = SlotRegistry()
         self.scanner = ModScanner(self.db, self.classifier, self.thumbs_dir)
 
     def close(self) -> None:
@@ -222,13 +224,90 @@ class ModManagerService:
         for m in disabled_mods:
             m["priority_rank"] = None
 
-        # Conflict detection across enabled mods (instant in-memory inverted index)
-        entries_map = self.db.get_entries_for_mods(enabled_order)
-        conflicts = detect_conflicts(enabled_order, entries_map)
+        # Conflict detection across enabled mods + multi-slot assignment across all mods
+        all_keys = [m["mod_key"] for m in mods]
+        all_entries_map = self.db.get_entries_for_mods(all_keys)
+        enabled_entries_map = {k: all_entries_map.get(k, []) for k in enabled_order}
+        conflicts = detect_conflicts(
+            enabled_order,
+            enabled_entries_map,
+            label_fn=self.slots.describe_paths_label,
+        )
         mod_conflict_summary = conflicts["mod_summary"]
 
         for m in mods:
             m["conflict"] = mod_conflict_summary.get(m["mod_key"])
+            auto_slots, role_tag = self.slots.match_mod_slots(
+                all_entries_map.get(m["mod_key"], []),
+                m["category"],
+                m["is_map"],
+            )
+            m["auto_slots"] = auto_slots
+            m["slots"] = m["custom_slots"] if m["custom_slots"] else auto_slots
+            m["slot_role"] = role_tag
+
+        # Build enriched Slot Wall cards (official + user custom slots)
+        custom_slots = self.db.list_custom_slots()
+        slot_defs = list(self.slots.official_slots) + custom_slots
+        slot_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for m in mods:
+            for sid in m["slots"]:
+                slot_buckets[sid].append(m)
+
+        slots_out: list[dict[str, Any]] = []
+        for sdef in slot_defs:
+            sid = sdef["id"]
+            bucket = slot_buckets.get(sid, [])
+            # Sort inside slot: enabled by priority_rank first, then disabled alphabetically
+            bucket.sort(
+                key=lambda x: (
+                    0 if x["enabled"] else 1,
+                    x["priority_rank"] if x["priority_rank"] is not None else 999999,
+                    x["display_title"].lower(),
+                )
+            )
+            en_list = [x for x in bucket if x["enabled"]]
+            cover_mod = next((x for x in en_list if x["thumb_url"]), None) or next(
+                (x for x in bucket if x["thumb_url"]), None
+            )
+            # Check whether enabled mods in this slot clash with each other (or exceed 1 in exclusive slot)
+            en_keys_set = {x["mod_key"] for x in en_list}
+            internal_conflict = False
+            if len(en_list) > 1:
+                if sdef.get("exclusive", False):
+                    internal_conflict = True
+                else:
+                    for x in en_list:
+                        c_info = x.get("conflict")
+                        if c_info and any(p in en_keys_set for p in c_info.get("partners", [])):
+                            internal_conflict = True
+                            break
+
+            slots_out.append(
+                {
+                    "id": sid,
+                    "group": sdef["group"],
+                    "name": sdef["name"],
+                    "cn": sdef.get("cn") or sdef["name"],
+                    "tag": sdef.get("tag") or "",
+                    "exclusive": bool(sdef.get("exclusive", False)),
+                    "color": sdef.get("color") or "#475569",
+                    "is_custom": bool(sdef.get("is_custom", False)),
+                    "total": len(bucket),
+                    "enabled": len(en_list),
+                    "has_conflict": internal_conflict,
+                    "cover_url": cover_mod["thumb_url"] if cover_mod else "",
+                    "active_title": en_list[0]["display_title"] if en_list else "",
+                    "mod_keys": [x["mod_key"] for x in bucket],
+                    "enabled_keys": [x["mod_key"] for x in en_list],
+                }
+            )
+
+        numeric_ws_count = sum(
+            1
+            for m in mods
+            if m["workshop_id"] and m["display_title"].strip().isdigit()
+        )
 
         # Category counts
         cat_counts: dict[str, dict[str, int]] = defaultdict(lambda: {"total": 0, "enabled": 0})
@@ -263,12 +342,16 @@ class ModManagerService:
             "conflict_files": conflicts["conflicting_file_count"],
             "conflict_mods": conflicts["conflicting_mod_count"],
             "conflict_pairs": conflicts["pair_count"],
+            "conflict_groups": conflicts["group_count"],
+            "numeric_ws_count": numeric_ws_count,
         }
 
         return {
             "mods": mods,
             "enabled_order": enabled_order,
             "conflicts": conflicts,
+            "slots": slots_out,
+            "slot_groups": self.slots.groups,
             "profiles": self.db.list_profiles(include_system=False),
             "categories": categories_out,
             "tags": [{"name": k, "count": v} for k, v in sorted(all_tags.items(), key=lambda kv: (-kv[1], kv[0]))],
@@ -407,6 +490,82 @@ class ModManagerService:
                 order.insert(idx, l)
                 return self._apply_enabled_order(order)
         raise ValueError(f"未知的冲突处理动作: {action}")
+
+    def equip_in_slot(self, slot_id: str, mod_key: str, exclusive: bool = True) -> dict[str, Any]:
+        """Wardrobe-style 1-click equip inside a slot.
+
+        When *exclusive* is True, enables *mod_key* (and its bundle siblings) while
+        automatically disabling all other mods in the same *slot_id* to prevent conflicts.
+        """
+        ck = canonical_mod_key(mod_key)
+        state = self.get_full_state()
+        slot_obj = next((s for s in state["slots"] if s["id"] == slot_id), None)
+        if not slot_obj:
+            raise ValueError(f"未找到槽位: {slot_id}")
+
+        mods_by_key = {m["mod_key"]: m for m in state["mods"]}
+        if ck not in mods_by_key:
+            raise ValueError(f"未找到 Mod: {mod_key}")
+
+        auto_bundle = bool(state["settings"].get("auto_bundle_maps", True))
+        keep_set: set[str] = {ck}
+        if auto_bundle and mods_by_key[ck]["bundle_members"]:
+            keep_set.update(mods_by_key[ck]["bundle_members"])
+
+        next_order = list(state["enabled_order"])
+        if exclusive:
+            disable_set = {k for k in slot_obj["mod_keys"] if k not in keep_set}
+            next_order = [k for k in next_order if k not in disable_set]
+
+        existing_set = set(next_order)
+        for k in sorted(keep_set):
+            if k not in existing_set:
+                next_order.insert(0, k)
+                existing_set.add(k)
+
+        return self._apply_enabled_order(next_order)
+
+    def resolve_conflict_group(
+        self, action: str, group_members: list[str], target_key: str
+    ) -> dict[str, Any]:
+        """Resolve an entire multi-mod conflict cluster in one click."""
+        target = canonical_mod_key(target_key)
+        members = [canonical_mod_key(k) for k in group_members]
+        state = self.get_full_state()
+        order = list(state["enabled_order"])
+
+        if action == "keep_only":
+            others = {k for k in members if k != target}
+            next_order = [k for k in order if k not in others]
+            if target not in next_order:
+                next_order.insert(0, target)
+            return self._apply_enabled_order(next_order)
+
+        if action == "promote_top":
+            present_indices = [order.index(k) for k in members if k in order]
+            if target in order and present_indices:
+                top_idx = min(present_indices)
+                order.remove(target)
+                order.insert(top_idx, target)
+                return self._apply_enabled_order(order)
+            return state
+
+        raise ValueError(f"未知的冲突组操作: {action}")
+
+    def create_custom_slot(
+        self, name: str, cn: str = "", exclusive: bool = False, color: str = "#6366f1"
+    ) -> dict[str, Any]:
+        import uuid
+
+        if not name.strip():
+            raise ValueError("槽位名称不能为空。")
+        sid = f"custom_{uuid.uuid4().hex[:8]}"
+        slot = self.db.create_custom_slot(sid, name, cn or name, exclusive, color)
+        return {"slot": slot, "state": self.get_full_state()}
+
+    def delete_custom_slot(self, slot_id: str) -> dict[str, Any]:
+        self.db.delete_custom_slot(slot_id)
+        return self.get_full_state()
 
     def restore_all_from_vault(self) -> dict[str, Any]:
         """Move all vaulted mods back to addons/ (marked disabled in addonlist.txt)."""

@@ -8,21 +8,25 @@ import { renderInspector } from "./inspector.js";
 import { bindBatchToolbar, renderModsView } from "./mods.js";
 import { renderProfilesView } from "./profiles.js";
 import { renderSettingsView } from "./settings.js";
+import { openSlotById, renderSlotsView, resetSlotDetail } from "./slots.js";
 import { renderDiagnosticsView, renderWorkshopView } from "./tools.js";
 
 const ctx = {
-  activeView: "mods",
+  activeView: "slots", // New default home: Slot Wall
   viewMode: "grid",
+  theme: "dark",
   detectedInstallations: [],
   state: {
     mods: [],
     enabled_order: [],
-    conflicts: { pairs: [], conflicting_file_count: 0, conflicting_mod_count: 0, pair_count: 0 },
+    conflicts: { groups: [], pairs: [], conflicting_file_count: 0, conflicting_mod_count: 0, pair_count: 0, group_count: 0 },
+    slots: [],
+    slot_groups: [],
     profiles: [],
     categories: [],
     tags: [],
     settings: {},
-    stats: { total: 0, enabled: 0, disabled: 0, total_bytes: 0, conflict_pairs: 0 },
+    stats: { total: 0, enabled: 0, disabled: 0, total_bytes: 0, conflict_pairs: 0, conflict_groups: 0, numeric_ws_count: 0 },
     addonlist_locked: false,
     versus_active: false,
     game_running: false,
@@ -46,11 +50,23 @@ const ctx = {
     return (this.state.mods || []).find((m) => m.mod_key === modKey) || null;
   },
 
+  applyTheme(themeName) {
+    const next = themeName === "light" ? "light" : "dark";
+    this.theme = next;
+    document.documentElement.dataset.theme = next;
+    const btn = document.getElementById("btn-theme-toggle");
+    if (btn) {
+      btn.textContent = next === "light" ? "☀️" : "🌙";
+      btn.title = next === "light" ? "当前浅色模式（点击切深色）" : "当前深色模式（点击切浅色）";
+    }
+  },
+
   applyState(nextState) {
     if (!nextState) return;
     this.state = nextState;
-    if (nextState.settings && nextState.settings.view_mode) {
-      this.viewMode = nextState.settings.view_mode;
+    if (nextState.settings) {
+      if (nextState.settings.view_mode) this.viewMode = nextState.settings.view_mode;
+      if (nextState.settings.theme) this.applyTheme(nextState.settings.theme);
     }
     renderChrome();
     renderCurrentView();
@@ -62,7 +78,7 @@ const ctx = {
 
   openInspector(modKey) {
     this.inspectedKey = modKey;
-    renderModsView(this);
+    if (this.activeView === "mods") renderModsView(this);
     renderInspector(this);
   },
 
@@ -79,7 +95,7 @@ const ctx = {
       this.applyState(st);
     } catch (err) {
       showToast(err.message, "error");
-      renderModsView(this);
+      renderCurrentView();
     } finally {
       setLoading(false);
     }
@@ -128,10 +144,26 @@ const ctx = {
       setLoading(false);
     }
   },
+
+  async syncAllWorkshopNames() {
+    setLoading(true, "正在从 Steam 创意工坊批量拉取正式标题与封面...");
+    try {
+      const res = await callApi("sync_workshop", [null, true]);
+      this.applyState(res.state);
+      showToast(`同步成功：更新了 ${res.synced} 个工坊标题，补全 ${res.thumbs} 张预览图`);
+    } catch (err) {
+      showToast(`同步失败：${err.message}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  },
 };
 
-function switchView(viewName) {
+function switchView(viewName, { keepSlot = false } = {}) {
   ctx.activeView = viewName;
+  if (viewName === "slots" && !keepSlot) {
+    resetSlotDetail();
+  }
   document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === viewName);
   });
@@ -139,14 +171,17 @@ function switchView(viewName) {
     panel.classList.toggle("active", panel.id === `view-${viewName}`);
   });
   document.getElementById("sidebar-filters").classList.toggle("hidden", viewName !== "mods");
-  if (viewName !== "mods") {
+  document.getElementById("sidebar-quick-slots").classList.toggle("hidden", viewName === "mods");
+
+  if (viewName !== "mods" && viewName !== "slots" && viewName !== "conflicts") {
     ctx.closeInspector();
   }
   renderCurrentView();
 }
 
 function renderCurrentView() {
-  if (ctx.activeView === "mods") renderModsView(ctx);
+  if (ctx.activeView === "slots") renderSlotsView(ctx);
+  else if (ctx.activeView === "mods") renderModsView(ctx);
   else if (ctx.activeView === "conflicts") renderConflictsView(ctx);
   else if (ctx.activeView === "profiles") renderProfilesView(ctx);
   else if (ctx.activeView === "workshop") renderWorkshopView(ctx);
@@ -156,10 +191,21 @@ function renderCurrentView() {
 
 function renderChrome() {
   const s = ctx.state.stats || {};
+  const slots = ctx.state.slots || [];
+  const activeSlots = slots.filter((x) => x.total > 0);
+  const conflictSlots = slots.filter((x) => x.has_conflict).length;
+
+  const slotBadge = document.getElementById("nav-count-slots");
+  slotBadge.textContent = String(activeSlots.length);
+  slotBadge.className = `nav-badge ${conflictSlots > 0 ? "badge-danger" : ""}`;
+
   document.getElementById("nav-count-mods").textContent = `${s.enabled || 0}/${s.total || 0}`;
+
   const confBadge = document.getElementById("nav-count-conflicts");
-  confBadge.textContent = String(s.conflict_pairs || 0);
-  confBadge.className = `nav-badge ${(s.conflict_pairs || 0) > 0 ? "badge-danger" : "badge-muted"}`;
+  const cGroups = s.conflict_groups || 0;
+  confBadge.textContent = String(cGroups);
+  confBadge.className = `nav-badge ${cGroups > 0 ? "badge-danger" : "badge-muted"}`;
+
   document.getElementById("nav-count-profiles").textContent = String((ctx.state.profiles || []).length);
 
   // Setup banner
@@ -188,7 +234,32 @@ function renderChrome() {
   document.getElementById("lock-order-icon").textContent = locked ? "🔒" : "🔓";
   document.getElementById("lock-order-label").textContent = locked ? "已锁顺序" : "未锁定";
 
-  // Category sidebar list
+  // Quick survivor/conflict slots in sidebar (when not in All Mods view)
+  const quickHost = document.getElementById("quick-survivor-list");
+  if (quickHost) {
+    const survivors = slots.filter((x) => x.group === "survivors" || x.has_conflict);
+    const seen = new Set();
+    const uniq = [];
+    for (const item of survivors) {
+      if (!seen.has(item.id) && (item.group === "survivors" || item.has_conflict)) {
+        seen.add(item.id);
+        uniq.push(item);
+      }
+    }
+    quickHost.innerHTML = uniq
+      .map(
+        (sl) => `
+      <button class="cat-btn" data-quick-slot="${esc(sl.id)}">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sl.cn)}</span>
+        <span class="cat-count ${sl.has_conflict ? "count-danger" : ""}">
+          ${sl.has_conflict ? "⚡" : ""}<b>${sl.enabled}</b>/${sl.total}
+        </span>
+      </button>`
+      )
+      .join("");
+  }
+
+  // Category sidebar list (for All Mods view)
   const catHost = document.getElementById("category-list");
   const cats = ctx.state.categories || [];
   catHost.innerHTML =
@@ -240,12 +311,31 @@ async function runScan(force = false) {
   }
 }
 
+function isExternalFileDrag(e) {
+  return Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
+}
+
 function bindGlobalEvents() {
   // Navigation
   document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
   document.getElementById("btn-go-settings").addEventListener("click", () => switchView("settings"));
+
+  // Sidebar quick slot jump
+  document.getElementById("quick-survivor-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-quick-slot]");
+    if (!btn) return;
+    switchView("slots", { keepSlot: true });
+    openSlotById(ctx, btn.dataset.quickSlot);
+  });
+
+  // Theme toggle
+  document.getElementById("btn-theme-toggle").addEventListener("click", () => {
+    const next = ctx.theme === "light" ? "dark" : "light";
+    ctx.applyTheme(next);
+    callApi("update_settings", [{ theme: next }]).catch(() => {});
+  });
 
   // Topbar actions
   document.getElementById("btn-scan-mods").addEventListener("click", (e) => runScan(Boolean(e.shiftKey)));
@@ -274,20 +364,23 @@ function bindGlobalEvents() {
     }
   });
 
-  // Search
+  // Search (works in both Slot Wall and All Mods!)
   const searchInput = document.getElementById("global-search");
   const clearBtn = document.getElementById("clear-search-btn");
   searchInput.addEventListener("input", () => {
     ctx.filters.search = searchInput.value;
     clearBtn.classList.toggle("hidden", !searchInput.value);
-    if (ctx.activeView !== "mods") switchView("mods");
-    else renderModsView(ctx);
+    if (ctx.activeView !== "slots" && ctx.activeView !== "mods") {
+      switchView("mods");
+    } else {
+      renderCurrentView();
+    }
   });
   clearBtn.addEventListener("click", () => {
     searchInput.value = "";
     ctx.filters.search = "";
     clearBtn.classList.add("hidden");
-    renderModsView(ctx);
+    renderCurrentView();
   });
 
   // Sidebar quick status filters
@@ -364,20 +457,30 @@ function bindGlobalEvents() {
     }
   });
 
-  // Visual drag-and-drop overlay feedback
+  // External OS file drag-and-drop overlay (pure JS dragover prevention — ZERO Python IPC!)
   let dragDepth = 0;
   const overlay = document.getElementById("drop-overlay");
   window.addEventListener("dragenter", (e) => {
-    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+    if (isExternalFileDrag(e)) {
+      e.preventDefault();
       dragDepth += 1;
       overlay.classList.remove("hidden");
+    }
+  });
+  window.addEventListener("dragover", (e) => {
+    if (isExternalFileDrag(e)) {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
     }
   });
   window.addEventListener("dragleave", () => {
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) overlay.classList.add("hidden");
   });
-  window.addEventListener("drop", () => {
+  window.addEventListener("drop", (e) => {
+    if (isExternalFileDrag(e)) {
+      e.preventDefault();
+    }
     dragDepth = 0;
     overlay.classList.add("hidden");
   });
@@ -406,6 +509,9 @@ async function init() {
   try {
     const boot = await callApi("bootstrap", []);
     document.getElementById("app-version").textContent = `v${boot.app_version}`;
+    if (boot.settings && boot.settings.theme) {
+      ctx.applyTheme(boot.settings.theme);
+    }
     ctx.detectedInstallations = boot.detected_installations || [];
 
     if (boot.configured) {

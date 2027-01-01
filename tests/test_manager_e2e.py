@@ -143,14 +143,39 @@ def test_full_manager_lifecycle(tmp_path: Path) -> None:
         assert b_map2["dark_island_part1.vpk"] is True
         assert b_map2["dark_island_part2.vpk"] is True
 
-        # 3. Real-time conflict detection & priority swap
+        # 3. Real-time conflict detection, Conflict Groups & priority swap
         pairs = st_b2["conflicts"]["pairs"]
         assert len(pairs) == 1
         assert pairs[0]["winner"] == "workshop/100001.vpk"
         assert pairs[0]["loser"] == "tactical_katana.vpk"
         assert "models/weapons/melee/v_katana.mdl" in pairs[0]["files"]
+        assert st_b2["conflicts"]["group_count"] == 1
+        assert "Katana" in st_b2["conflicts"]["groups"][0]["label"]
 
-        st_swapped = svc.resolve_conflict("swap", "workshop/100001.vpk", "tactical_katana.vpk")
+        # Slot Wall roster & exclusive wardrobe equip
+        katana_slot = next(s for s in st_b2["slots"] if s["id"] == "katana")
+        assert katana_slot["total"] == 3
+        assert katana_slot["enabled"] == 2
+        assert katana_slot["has_conflict"] is True
+
+        st_excl = svc.equip_in_slot("katana", "tactical_katana.vpk", exclusive=True)
+        katana_after = next(s for s in st_excl["slots"] if s["id"] == "katana")
+        assert katana_after["enabled"] == 1
+        assert katana_after["has_conflict"] is False
+        assert st_excl["conflicts"]["group_count"] == 0
+
+        # Custom slot create & delete
+        cs_res = svc.create_custom_slot("我的最爱武器", exclusive=False)
+        cs_id = cs_res["slot"]["id"]
+        assert any(s["id"] == cs_id for s in cs_res["state"]["slots"])
+        st_cs_del = svc.delete_custom_slot(cs_id)
+        assert all(s["id"] != cs_id for s in st_cs_del["slots"])
+
+        # Re-enable both katanas to test Conflict Group promote_top & swap
+        svc.set_mods_enabled(["workshop/100001.vpk", "tactical_katana.vpk"], True, include_bundle=False)
+        st_swapped = svc.resolve_conflict_group(
+            "promote_top", ["workshop/100001.vpk", "tactical_katana.vpk"], "tactical_katana.vpk"
+        )
         assert st_swapped["conflicts"]["pairs"][0]["winner"] == "tactical_katana.vpk"
 
         # 4. Zero-invasion metadata edit must NOT alter VPK bytes or mtime

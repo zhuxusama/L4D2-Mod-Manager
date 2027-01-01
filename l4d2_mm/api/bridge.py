@@ -50,6 +50,22 @@ class ApiBridge:
     def resolve_conflict(self, action: str, winner_key: str, loser_key: str) -> dict[str, Any]:
         return _wrap(self._svc.resolve_conflict, action, winner_key, loser_key)
 
+    def resolve_conflict_group(
+        self, action: str, group_members: list[str], target_key: str
+    ) -> dict[str, Any]:
+        return _wrap(self._svc.resolve_conflict_group, action, group_members, target_key)
+
+    def equip_in_slot(self, slot_id: str, mod_key: str, exclusive: bool = True) -> dict[str, Any]:
+        return _wrap(self._svc.equip_in_slot, slot_id, mod_key, exclusive)
+
+    def create_custom_slot(
+        self, name: str, cn: str = "", exclusive: bool = False, color: str = "#6366f1"
+    ) -> dict[str, Any]:
+        return _wrap(self._svc.create_custom_slot, name, cn, exclusive, color)
+
+    def delete_custom_slot(self, slot_id: str) -> dict[str, Any]:
+        return _wrap(self._svc.delete_custom_slot, slot_id)
+
     def restore_all_from_vault(self) -> dict[str, Any]:
         return _wrap(self._svc.restore_all_from_vault)
 

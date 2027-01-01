@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS mod_user_meta (
     custom_title TEXT NOT NULL DEFAULT '',
     custom_category TEXT NOT NULL DEFAULT '',
     custom_subcategory TEXT NOT NULL DEFAULT '',
+    custom_slots_json TEXT NOT NULL DEFAULT '[]',
     notes TEXT NOT NULL DEFAULT '',
     favorite INTEGER NOT NULL DEFAULT 0,
     rating INTEGER NOT NULL DEFAULT 0,
@@ -74,6 +75,16 @@ CREATE TABLE IF NOT EXISTS mod_user_meta (
     bundle_id TEXT NOT NULL DEFAULT '',
     safe_for_versus INTEGER NOT NULL DEFAULT 0,
     updated_at REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS custom_slots (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    cn TEXT NOT NULL DEFAULT '',
+    tag TEXT NOT NULL DEFAULT '自定义',
+    exclusive INTEGER NOT NULL DEFAULT 0,
+    color TEXT NOT NULL DEFAULT '#6366f1',
+    created_at REAL NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS workshop_cache (
@@ -129,6 +140,15 @@ class Database:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
+            # Lightweight non-destructive schema migration for existing DBs
+            cols = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(mod_user_meta)").fetchall()
+            }
+            if "custom_slots_json" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE mod_user_meta ADD COLUMN custom_slots_json TEXT NOT NULL DEFAULT '[]'"
+                )
             self._conn.commit()
 
     def close(self) -> None:
@@ -253,7 +273,7 @@ class Database:
         sql = """
         SELECT
             m.*,
-            u.custom_title, u.custom_category, u.custom_subcategory, u.notes,
+            u.custom_title, u.custom_category, u.custom_subcategory, u.custom_slots_json, u.notes,
             u.favorite, u.rating, u.tags_json, u.bundle_id, u.safe_for_versus,
             w.ws_title, w.ws_author, w.ws_author_id, w.ws_preview_url, w.ws_thumb_file,
             w.ws_description, w.ws_tags_json, w.ws_children_json, w.ws_updated_at, w.fetched_at
@@ -305,6 +325,7 @@ class Database:
                     "auto_subcategory": d["auto_subcategory"] or "",
                     "custom_category": d.get("custom_category") or "",
                     "custom_subcategory": d.get("custom_subcategory") or "",
+                    "custom_slots": _loads_safe(d.get("custom_slots_json"), []),
                     "category": effective_category,
                     "subcategory": effective_subcategory,
                     "is_map": bool(d["is_map"]),
@@ -376,6 +397,7 @@ class Database:
                     "custom_title": "",
                     "custom_category": "",
                     "custom_subcategory": "",
+                    "custom_slots_json": "[]",
                     "notes": "",
                     "favorite": 0,
                     "rating": 0,
@@ -391,6 +413,9 @@ class Database:
                 base["custom_category"] = str(patch["custom_category"] or "").strip()
             if "custom_subcategory" in patch:
                 base["custom_subcategory"] = str(patch["custom_subcategory"] or "").strip()
+            if "custom_slots" in patch:
+                clean_slots = [str(s).strip() for s in (patch["custom_slots"] or []) if str(s).strip()]
+                base["custom_slots_json"] = json.dumps(clean_slots, ensure_ascii=False)
             if "notes" in patch:
                 base["notes"] = str(patch["notes"] or "")
             if "favorite" in patch:
@@ -410,13 +435,14 @@ class Database:
                 self._conn.execute(
                     """
                     INSERT INTO mod_user_meta(
-                        mod_key, custom_title, custom_category, custom_subcategory,
+                        mod_key, custom_title, custom_category, custom_subcategory, custom_slots_json,
                         notes, favorite, rating, tags_json, bundle_id, safe_for_versus, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(mod_key) DO UPDATE SET
                         custom_title = excluded.custom_title,
                         custom_category = excluded.custom_category,
                         custom_subcategory = excluded.custom_subcategory,
+                        custom_slots_json = excluded.custom_slots_json,
                         notes = excluded.notes,
                         favorite = excluded.favorite,
                         rating = excluded.rating,
@@ -430,6 +456,7 @@ class Database:
                         base["custom_title"],
                         base["custom_category"],
                         base["custom_subcategory"],
+                        base.get("custom_slots_json", "[]"),
                         base["notes"],
                         base["favorite"],
                         base["rating"],
@@ -439,6 +466,55 @@ class Database:
                         base["updated_at"],
                     ),
                 )
+
+    # ------------------------------------------------------------------
+    # Custom Slots
+    # ------------------------------------------------------------------
+    def list_custom_slots(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM custom_slots ORDER BY created_at ASC").fetchall()
+        return [
+            {
+                "id": r["id"],
+                "group": "custom",
+                "name": r["name"],
+                "cn": r["cn"] or r["name"],
+                "tag": r["tag"] or "自定义",
+                "exclusive": bool(r["exclusive"]),
+                "color": r["color"] or "#6366f1",
+                "is_custom": True,
+            }
+            for r in rows
+        ]
+
+    def create_custom_slot(
+        self, slot_id: str, name: str, cn: str = "", exclusive: bool = False, color: str = "#6366f1"
+    ) -> dict[str, Any]:
+        now = time.time()
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO custom_slots(id, name, cn, tag, exclusive, color, created_at)
+                    VALUES (?, ?, ?, '自定义', ?, ?, ?)
+                    """,
+                    (slot_id, name.strip(), (cn or name).strip(), 1 if exclusive else 0, color, now),
+                )
+        return {
+            "id": slot_id,
+            "group": "custom",
+            "name": name.strip(),
+            "cn": (cn or name).strip(),
+            "tag": "自定义",
+            "exclusive": exclusive,
+            "color": color,
+            "is_custom": True,
+        }
+
+    def delete_custom_slot(self, slot_id: str) -> None:
+        with self._lock:
+            with self._conn:
+                self._conn.execute("DELETE FROM custom_slots WHERE id = ?", (slot_id,))
 
     def clear_stale_thumbs(self, thumbs_dir: Path) -> int:
         with self._lock:

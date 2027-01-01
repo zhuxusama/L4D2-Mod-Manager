@@ -135,6 +135,22 @@ function renderInfoTab(ctx, m, body) {
     </div>
 
     <div class="field-group">
+      <label class="field-label">归属角色 / 武器槽位（留空自动识别，可手动改归任意官方或自定义槽位）</label>
+      <div style="display:flex;gap:6px;">
+        <select id="insp-slot-select" class="select-input" style="flex:1;">
+          <option value="">自动识别 (${esc((m.auto_slots || []).join(", ") || "other")})</option>
+          ${(ctx.state.slots || [])
+            .map((sl) => {
+              const label = sl.name === sl.cn ? sl.cn : `${sl.cn} (${sl.name})`;
+              const selected = (m.custom_slots || []).length === 1 && m.custom_slots[0] === sl.id ? "selected" : "";
+              return `<option value="${esc(sl.id)}" ${selected}>[${esc(sl.tag || sl.group)}] ${esc(label)}</option>`;
+            })
+            .join("")}
+        </select>
+      </div>
+    </div>
+
+    <div class="field-group">
       <label class="field-label">自定义标签（回车添加）</label>
       <div id="insp-tags-wrap" style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:4px;">
         ${(m.tags || []).map((t) => `<span class="tag-chip active" data-rm-tag="${esc(t)}">#${esc(t)} ✕</span>`).join("")}
@@ -268,10 +284,12 @@ function renderInfoTab(ctx, m, body) {
   body.querySelector("#insp-save").addEventListener("click", async () => {
     const newCat = catSel.value;
     const newSub = subSel.value;
+    const chosenSlot = body.querySelector("#insp-slot-select").value;
     const patch = {
       custom_title: body.querySelector("#insp-custom-title").value.trim(),
       custom_category: newCat === m.auto_category ? "" : newCat,
       custom_subcategory: newSub === m.auto_subcategory && newCat === m.auto_category ? "" : newSub,
+      custom_slots: chosenSlot ? [chosenSlot] : [],
       notes: body.querySelector("#insp-notes").value,
       favorite: body.querySelector("#insp-fav").checked,
       safe_for_versus: body.querySelector("#insp-versus").checked,
