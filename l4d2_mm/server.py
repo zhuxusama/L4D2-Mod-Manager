@@ -19,10 +19,17 @@ from l4d2_mm.config import UI_DIR
 
 
 class LocalAssetServer:
-    """Background ThreadingHTTPServer serving UI static assets, thumbnails, and optional HTTP API."""
+    """Background ThreadingHTTPServer serving UI static assets, thumbnails, slot icons, and optional HTTP API."""
 
-    def __init__(self, thumbs_dir: Path, api_bridge: Any | None = None, ui_dir: Path = UI_DIR) -> None:
+    def __init__(
+        self,
+        thumbs_dir: Path,
+        slot_icons_dir: Path | None = None,
+        api_bridge: Any | None = None,
+        ui_dir: Path = UI_DIR,
+    ) -> None:
         self.thumbs_dir = thumbs_dir.resolve()
+        self.slot_icons_dir = (slot_icons_dir or (thumbs_dir.parent / "slot_icons")).resolve()
         self.ui_dir = ui_dir.resolve()
         self.api_bridge = api_bridge
         self._server: ThreadingHTTPServer | None = None
@@ -31,6 +38,7 @@ class LocalAssetServer:
 
     def start(self, port: int = 0) -> str:
         thumbs_dir = self.thumbs_dir
+        slot_icons_dir = self.slot_icons_dir
         ui_dir = self.ui_dir
         api_bridge = self.api_bridge
 
@@ -68,6 +76,16 @@ class LocalAssetServer:
                     if target.parent == thumbs_dir and target.is_file():
                         mime, _ = mimetypes.guess_type(str(target))
                         self._send_bytes(target.read_bytes(), mime or "image/jpeg", cache_seconds=86400)
+                        return
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+
+                if req_path.startswith("/slot-icons/"):
+                    fname = Path(req_path[len("/slot-icons/") :]).name
+                    target = (slot_icons_dir / fname).resolve()
+                    if target.parent == slot_icons_dir and target.is_file():
+                        mime, _ = mimetypes.guess_type(str(target))
+                        self._send_bytes(target.read_bytes(), mime or "image/png", cache_seconds=86400)
                         return
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return

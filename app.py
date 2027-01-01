@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
 
     service = ModManagerService()
     bridge = ApiBridge(service)
-    server = LocalAssetServer(service.thumbs_dir, api_bridge=bridge)
+    server = LocalAssetServer(service.thumbs_dir, slot_icons_dir=service.slot_icons_dir, api_bridge=bridge)
     url = server.start(port=args.port)
 
     if args.web:

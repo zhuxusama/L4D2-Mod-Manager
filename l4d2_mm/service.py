@@ -12,6 +12,7 @@ from l4d2_mm.config import (
     detect_l4d2_installations,
     get_backups_dir,
     get_db_path,
+    get_slot_icons_dir,
     get_thumbs_dir,
     normalize_l4d2_dir,
 )
@@ -38,6 +39,7 @@ from l4d2_mm.core.profiles import (
     parse_imported_profile_json,
 )
 from l4d2_mm.core.scanner import ModScanner
+from l4d2_mm.core.slot_icons import save_custom_slot_icon, sync_official_slot_icons
 from l4d2_mm.core.slots import SlotRegistry
 from l4d2_mm.core.vault import VaultManager, is_l4d2_running
 from l4d2_mm.core.vdf_parser import decode_text_bytes
@@ -58,10 +60,12 @@ class ModManagerService:
         db_path: Path | None = None,
         thumbs_dir: Path | None = None,
         backups_dir: Path | None = None,
+        slot_icons_dir: Path | None = None,
     ) -> None:
         self.db_path = db_path or get_db_path()
         self.thumbs_dir = thumbs_dir or get_thumbs_dir()
         self.backups_dir = backups_dir or get_backups_dir()
+        self.slot_icons_dir = slot_icons_dir or get_slot_icons_dir()
         self.db = Database(self.db_path)
         self.classifier = ModClassifier()
         self.slots = SlotRegistry()
@@ -283,6 +287,13 @@ class ModManagerService:
                             internal_conflict = True
                             break
 
+            icon_file = self.slot_icons_dir / f"{sid}.png"
+            official_icon_url = (
+                f"/slot-icons/{sid}.png?v={int(icon_file.stat().st_mtime)}"
+                if icon_file.is_file()
+                else ""
+            )
+
             slots_out.append(
                 {
                     "id": sid,
@@ -292,16 +303,27 @@ class ModManagerService:
                     "tag": sdef.get("tag") or "",
                     "exclusive": bool(sdef.get("exclusive", False)),
                     "color": sdef.get("color") or "#475569",
+                    "fit": sdef.get("fit") or "cover-top",
+                    "sys_icon": sdef.get("sys_icon") or "",
                     "is_custom": bool(sdef.get("is_custom", False)),
                     "total": len(bucket),
                     "enabled": len(en_list),
                     "has_conflict": internal_conflict,
+                    "official_icon_url": official_icon_url,
                     "cover_url": cover_mod["thumb_url"] if cover_mod else "",
+                    "active_thumb_url": en_list[0]["thumb_url"] if en_list else "",
                     "active_title": en_list[0]["display_title"] if en_list else "",
                     "mod_keys": [x["mod_key"] for x in bucket],
                     "enabled_keys": [x["mod_key"] for x in en_list],
                 }
             )
+
+        missing_official_icons = sum(
+            1
+            for sdef in self.slots.official_slots
+            if (sdef.get("wiki_page") or sdef.get("wiki_file"))
+            and not (self.slot_icons_dir / f"{sdef['id']}.png").is_file()
+        )
 
         numeric_ws_count = sum(
             1
@@ -344,6 +366,7 @@ class ModManagerService:
             "conflict_pairs": conflicts["pair_count"],
             "conflict_groups": conflicts["group_count"],
             "numeric_ws_count": numeric_ws_count,
+            "missing_official_icons": missing_official_icons,
         }
 
         return {
@@ -565,6 +588,20 @@ class ModManagerService:
 
     def delete_custom_slot(self, slot_id: str) -> dict[str, Any]:
         self.db.delete_custom_slot(slot_id)
+        icon_file = self.slot_icons_dir / f"{slot_id}.png"
+        if icon_file.is_file():
+            try:
+                icon_file.unlink()
+            except OSError:
+                pass
+        return self.get_full_state()
+
+    def sync_slot_icons(self, force: bool = False) -> dict[str, Any]:
+        res = sync_official_slot_icons(self.slots.official_slots, self.slot_icons_dir, force=force)
+        return {**res, "state": self.get_full_state()}
+
+    def set_slot_icon(self, slot_id: str, image_path: str | Path) -> dict[str, Any]:
+        save_custom_slot_icon(slot_id, image_path, self.slot_icons_dir)
         return self.get_full_state()
 
     def restore_all_from_vault(self) -> dict[str, Any]:

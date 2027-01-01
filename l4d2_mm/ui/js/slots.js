@@ -1,6 +1,7 @@
 /**
  * Slot Wall Home View (QAQM-style official L4D2 character/weapon/infected/system roster)
- * with 1-click Wardrobe Exclusive Equip mode and custom slot creation.
+ * with Official Wiki Artwork, bold geometric system emblems, 1-click Wardrobe Exclusive
+ * Equip mode, and custom slot creation.
  */
 
 import { callApi, esc, formatBytes, openModal, setLoading, showToast } from "./api.js";
@@ -11,6 +12,7 @@ const uiState = {
   sortBy: "conflict", // "conflict" | "count" | "official"
   activeSlotId: null,
   exclusiveOverride: {}, // slotId -> boolean
+  autoSyncAttempted: false,
 };
 
 const GROUP_TABS = [
@@ -22,6 +24,52 @@ const GROUP_TABS = [
   { id: "system", label: "UI / 系统" },
   { id: "custom", label: "自定义" },
 ];
+
+// Bold QAQM-style geometric emblem SVGs for System slots (UI, Sprays, Maps, Audio, etc.)
+const SYS_EMBLEMS = {
+  ui: `<svg viewBox="0 0 120 120" width="84" height="84" fill="none">
+    <polygon points="60,8 106,34 106,86 60,112 14,86 14,34" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="6" stroke-linejoin="round"/>
+    <text x="60" y="72" text-anchor="middle" font-size="38" font-weight="900" fill="currentColor" font-family="Segoe UI, sans-serif">UI</text>
+  </svg>`,
+  sprays: `<svg viewBox="0 0 120 120" width="82" height="82" fill="none">
+    <circle cx="60" cy="60" r="46" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="5"/>
+    <rect x="44" y="48" width="32" height="44" rx="6" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="4.5"/>
+    <rect x="52" y="34" width="16" height="12" rx="3" fill="currentColor"/>
+    <circle cx="82" cy="34" r="3.5" fill="currentColor"/><circle cx="91" cy="28" r="2.5" fill="currentColor"/><circle cx="92" cy="40" r="2.5" fill="currentColor"/>
+  </svg>`,
+  maps: `<svg viewBox="0 0 120 120" width="82" height="82" fill="none">
+    <polygon points="16,32 45,20 75,32 104,20 104,88 75,100 45,88 16,100" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="5" stroke-linejoin="round"/>
+    <line x1="45" y1="20" x2="45" y2="88" stroke="currentColor" stroke-width="4" stroke-dasharray="5 5"/>
+    <line x1="75" y1="32" x2="75" y2="100" stroke="currentColor" stroke-width="4" stroke-dasharray="5 5"/>
+    <circle cx="60" cy="54" r="9" fill="currentColor"/>
+  </svg>`,
+  audio: `<svg viewBox="0 0 120 120" width="82" height="82" fill="none">
+    <circle cx="60" cy="60" r="46" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="5"/>
+    <rect x="34" y="50" width="8" height="22" rx="4" fill="currentColor"/>
+    <rect x="48" y="34" width="8" height="52" rx="4" fill="currentColor"/>
+    <rect x="62" y="42" width="8" height="36" rx="4" fill="currentColor"/>
+    <rect x="76" y="28" width="8" height="64" rx="4" fill="currentColor"/>
+  </svg>`,
+  textures: `<svg viewBox="0 0 120 120" width="82" height="82" fill="none">
+    <rect x="20" y="20" width="80" height="80" rx="18" fill="currentColor" fill-opacity="0.13" stroke="currentColor" stroke-width="5"/>
+    <path d="M60 32 L66 52 L86 58 L66 64 L60 84 L54 64 L34 58 L54 52 Z" fill="currentColor"/>
+  </svg>`,
+  scripts: `<svg viewBox="0 0 120 120" width="82" height="82" fill="none">
+    <rect x="16" y="22" width="88" height="76" rx="14" fill="currentColor" fill-opacity="0.13" stroke="currentColor" stroke-width="5"/>
+    <path d="M44 46 L30 60 L44 74" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M76 46 L90 60 L76 74" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="66" y1="40" x2="54" y2="80" stroke="currentColor" stroke-width="5.5" stroke-linecap="round"/>
+  </svg>`,
+  props: `<svg viewBox="0 0 120 120" width="82" height="82" fill="none">
+    <polygon points="60,16 102,38 102,82 60,104 18,82 18,38" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="5" stroke-linejoin="round"/>
+    <polyline points="18,38 60,60 102,38" stroke="currentColor" stroke-width="5"/>
+    <line x1="60" y1="60" x2="60" y2="104" stroke="currentColor" stroke-width="5"/>
+  </svg>`,
+  other: `<svg viewBox="0 0 120 120" width="82" height="82" fill="none">
+    <circle cx="60" cy="60" r="44" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="5" stroke-dasharray="10 7"/>
+    <circle cx="42" cy="60" r="6" fill="currentColor"/><circle cx="60" cy="60" r="6" fill="currentColor"/><circle cx="78" cy="60" r="6" fill="currentColor"/>
+  </svg>`,
+};
 
 export function resetSlotDetail() {
   uiState.activeSlotId = null;
@@ -37,6 +85,21 @@ export function renderSlotsView(ctx) {
   if (!host) return;
 
   const slots = ctx.state.slots || [];
+
+  // Auto-fetch official Wiki artwork once silently in background on fresh installs
+  const missingIcons = (ctx.state.stats && ctx.state.stats.missing_official_icons) || 0;
+  if (missingIcons > 0 && !uiState.autoSyncAttempted) {
+    uiState.autoSyncAttempted = true;
+    callApi("sync_slot_icons", [false])
+      .then((res) => {
+        if (res && res.downloaded > 0) {
+          ctx.applyState(res.state);
+          showToast(`已自动同步 ${res.downloaded} 张 L4D2 官方槽位图`);
+        }
+      })
+      .catch(() => {});
+  }
+
   if (uiState.activeSlotId) {
     const found = slots.find((s) => s.id === uiState.activeSlotId);
     if (found) {
@@ -53,7 +116,9 @@ function renderSlotWall(ctx, host, slots) {
   const q = (ctx.filters.search || "").trim().toLowerCase();
   const stats = ctx.state.stats || {};
   const numericWs = stats.numeric_ws_count || 0;
+  const missingIcons = stats.missing_official_icons || 0;
   const conflictSlotCount = slots.filter((s) => s.has_conflict).length;
+  const coverMode = (ctx.state.settings && ctx.state.settings.slot_cover_mode) || "official";
 
   let filtered = slots.filter((s) => {
     if (uiState.groupFilter !== "all" && s.group !== uiState.groupFilter) return false;
@@ -61,7 +126,6 @@ function renderSlotWall(ctx, host, slots) {
     if (q) {
       const slotHay = `${s.name} ${s.cn} ${s.tag} ${s.id} ${s.active_title}`.toLowerCase();
       if (!slotHay.includes(q)) {
-        // Also match if any mod inside this slot matches the search query
         const modMatch = (s.mod_keys || []).some((mk) => {
           const m = ctx.getMod(mk);
           if (!m) return false;
@@ -96,14 +160,17 @@ function renderSlotWall(ctx, host, slots) {
               : `<span class="pill pill-ok">✓ 所有槽位状态整洁</span>`}
           </div>
           <div class="page-sub">
-            显示 ${filtered.length} / ${slots.length} 个槽位 · 共 ${stats.total || 0} 个 Mod（已启用 ${stats.enabled || 0}）· 点进任意角色/武器卡片即可单选换装
+            显示 ${filtered.length} / ${slots.length} 个槽位 · 共 ${stats.total || 0} 个 Mod（已启用 ${stats.enabled || 0}）· 点进任意卡片即可单选换装
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           ${numericWs > 0
             ? `<button id="slot-sync-names-btn" class="btn btn-blue btn-sm" title="拉取 Steam 创意工坊正式标题，替换纯数字 ID">🌐 同步 ${numericWs} 个数字工坊名</button>`
             : ""}
-          <button id="slot-add-btn" class="btn btn-secondary btn-sm">＋ 新增自定义槽位</button>
+          <button id="slot-sync-icons-btn" class="btn btn-secondary btn-sm" title="从 Left 4 Dead Wiki 拉取 58 张官方角色/特感/武器高清图（按住 Shift 强制刷新）">
+            🖼 ${missingIcons > 0 ? `下载官图 (${missingIcons})` : "更新官图"}
+          </button>
+          <button id="slot-add-btn" class="btn btn-secondary btn-sm">＋ 新增槽位</button>
         </div>
       </div>
 
@@ -114,6 +181,10 @@ function renderSlotWall(ctx, host, slots) {
           `).join("")}
         </div>
         <div class="slot-filter-right">
+          <div class="segmented" title="切换槽位卡片显示官方立绘还是当前穿戴 Mod 封面">
+            <button class="seg-btn ${coverMode === "official" ? "active" : ""}" data-cmode="official">官图</button>
+            <button class="seg-btn ${coverMode === "mod" ? "active" : ""}" data-cmode="mod">皮肤图</button>
+          </div>
           <div class="segmented">
             <button class="seg-btn ${uiState.onlyNonEmpty ? "active" : ""}" data-nonempty="1">有内容</button>
             <button class="seg-btn ${!uiState.onlyNonEmpty ? "active" : ""}" data-nonempty="0">全部槽位</button>
@@ -133,7 +204,7 @@ function renderSlotWall(ctx, host, slots) {
             <div style="font-weight:700;font-size:13.5px;">新增槽位</div>
             <div class="muted" style="font-size:11.5px;">自定义分类墙卡片</div>
           </button>` : ""}
-        ${filtered.map((s) => renderSlotCardHtml(s)).join("")}
+        ${filtered.map((s) => renderSlotCardHtml(s, coverMode)).join("")}
       </div>
 
       ${filtered.length === 0 && !showAddCard ? `
@@ -153,6 +224,15 @@ function renderSlotWall(ctx, host, slots) {
     });
   });
 
+  host.querySelectorAll("button[data-cmode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.cmode;
+      ctx.state.settings.slot_cover_mode = next;
+      renderSlotsView(ctx);
+      callApi("update_settings", [{ slot_cover_mode: next }]).catch(() => {});
+    });
+  });
+
   host.querySelectorAll("button[data-nonempty]").forEach((btn) => {
     btn.addEventListener("click", () => {
       uiState.onlyNonEmpty = btn.dataset.nonempty === "1";
@@ -168,9 +248,24 @@ function renderSlotWall(ctx, host, slots) {
   });
 
   const syncBtn = host.querySelector("#slot-sync-names-btn");
-  if (syncBtn) {
-    syncBtn.addEventListener("click", () => ctx.syncAllWorkshopNames());
-  }
+  if (syncBtn) syncBtn.addEventListener("click", () => ctx.syncAllWorkshopNames());
+
+  host.querySelector("#slot-sync-icons-btn").addEventListener("click", async (e) => {
+    const force = Boolean(e.shiftKey);
+    setLoading(true, force ? "正在从 L4D Wiki 重新下载全部官图..." : "正在从 L4D Wiki 下载缺失官图...");
+    try {
+      const res = await callApi("sync_slot_icons", [force]);
+      ctx.applyState(res.state);
+      const failCount = (res.failed || []).length;
+      showToast(
+        `官图同步完成：新下载 ${res.downloaded} 张，已有 ${res.skipped} 张${failCount ? `，失败 ${failCount} 张` : ""}`
+      );
+    } catch (err) {
+      showToast(`官图下载失败：${err.message}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  });
 
   const openAdd = () => openCreateSlotModal(ctx);
   host.querySelector("#slot-add-btn").addEventListener("click", openAdd);
@@ -204,22 +299,41 @@ function renderSlotWall(ctx, host, slots) {
   });
 }
 
-function renderSlotCardHtml(s) {
+function renderSlotCardHtml(s, coverMode) {
   const countCls = s.has_conflict
     ? "slot-pill-conflict"
     : s.enabled > 0
     ? "slot-pill-active"
     : "slot-pill-idle";
   const countIcon = s.has_conflict ? "⚡" : "📦";
-  const dimmed = s.enabled === 0 && s.total > 0 ? "is-idle-cover" : "";
 
-  const monogram = (s.name || s.cn || "?").slice(0, 8);
-  const coverHtml = s.cover_url
-    ? `<img src="${esc(s.cover_url)}" loading="lazy" alt="" class="${dimmed}" />`
-    : `<div class="slot-cover-placeholder" style="--slot-color:${esc(s.color)};">
-         <div class="slot-monogram">${esc(monogram)}</div>
-         <div class="slot-mono-sub">${esc(s.cn)}</div>
-       </div>`;
+  let posterInner = "";
+  let posterExtraCls = "";
+
+  if (coverMode === "mod" && s.cover_url) {
+    const dimmed = s.enabled === 0 && s.total > 0 ? "is-idle-cover" : "";
+    posterInner = `<img src="${esc(s.cover_url)}" alt="" class="${dimmed}" />`;
+  } else if (s.official_icon_url) {
+    const isContain = s.fit === "contain";
+    posterExtraCls = isContain ? "is-studio-contain" : "is-official-portrait";
+    posterInner = `<img src="${esc(s.official_icon_url)}" alt="${esc(s.cn)}" class="${isContain ? "img-contain" : "img-cover-top"}" />`;
+  } else if (s.sys_icon && SYS_EMBLEMS[s.sys_icon]) {
+    posterInner = `
+      <div class="slot-sys-emblem" style="--slot-color:${esc(s.color)};">
+        ${SYS_EMBLEMS[s.sys_icon]}
+      </div>
+    `;
+  } else if (s.cover_url) {
+    const dimmed = s.enabled === 0 && s.total > 0 ? "is-idle-cover" : "";
+    posterInner = `<img src="${esc(s.cover_url)}" loading="lazy" alt="" class="${dimmed}" />`;
+  } else {
+    const monogram = (s.name || s.cn || "?").slice(0, 8);
+    posterInner = `
+      <div class="slot-cover-placeholder" style="--slot-color:${esc(s.color)};">
+        <div class="slot-monogram">${esc(monogram)}</div>
+        <div class="slot-mono-sub">${esc(s.cn)}</div>
+      </div>`;
+  }
 
   const displayTitle = s.name === s.cn ? s.cn : `${s.cn} · ${s.name}`;
   const subText = s.has_conflict
@@ -230,17 +344,26 @@ function renderSlotCardHtml(s) {
     ? "未启用皮肤"
     : "暂无 Mod";
 
+  // Tiny equipped skin avatar dot in official mode so user sees BOTH character identity AND active skin!
+  const miniSkinHtml =
+    coverMode === "official" && s.active_thumb_url
+      ? `<img class="slot-mini-skin" src="${esc(s.active_thumb_url)}" alt="" title="当前穿戴皮肤封面" />`
+      : "";
+
   return `
     <article class="slot-card ${s.has_conflict ? "has-conflict" : ""} ${s.total === 0 ? "is-empty" : ""}" data-slot-id="${esc(s.id)}">
-      <div class="slot-poster">
-        ${coverHtml}
+      <div class="slot-poster ${posterExtraCls}" style="--slot-color:${esc(s.color)};">
+        ${posterInner}
         ${s.tag ? `<span class="slot-tag-badge">${esc(s.tag)}</span>` : ""}
         ${s.is_custom ? `<button class="slot-del-btn" data-del-slot="${esc(s.id)}" data-slot-name="${esc(s.cn)}" title="删除自定义槽位">✕</button>` : ""}
         <span class="slot-count-pill ${countCls}">${countIcon} ${s.enabled}/${s.total}</span>
       </div>
       <div class="slot-card-foot">
         <div class="slot-name" title="${esc(displayTitle)}">${esc(displayTitle)}</div>
-        <div class="slot-active-sub" title="${esc(subText)}">${esc(subText)}</div>
+        <div class="slot-sub-row">
+          ${miniSkinHtml}
+          <span class="slot-active-sub" title="${esc(subText)}">${esc(subText)}</span>
+        </div>
       </div>
     </article>
   `;
@@ -260,6 +383,9 @@ function renderSlotWardrobe(ctx, host, slot) {
       <div class="wardrobe-header">
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
           <button id="wardrobe-back" class="btn btn-secondary btn-sm">← 返回槽位一览</button>
+          ${slot.official_icon_url
+            ? `<img class="wardrobe-slot-avatar ${slot.fit === "contain" ? "img-contain" : "img-cover-top"}" src="${esc(slot.official_icon_url)}" alt="" />`
+            : ""}
           <div>
             <div class="page-title" style="display:flex;align-items:center;gap:8px;">
               <span>${esc(displayTitle)}</span>
@@ -276,6 +402,7 @@ function renderSlotWardrobe(ctx, host, slot) {
         </div>
 
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button id="wardrobe-pick-icon" class="btn btn-ghost btn-sm" title="为该槽位选择本地自定义封面图">🎨 换封面图</button>
           <div class="segmented">
             <button id="mode-excl" class="seg-btn ${exclusiveMode ? "active" : ""}">🔒 单选换装</button>
             <button id="mode-multi" class="seg-btn ${!exclusiveMode ? "active" : ""}">🔓 多选叠加</button>
@@ -300,6 +427,18 @@ function renderSlotWardrobe(ctx, host, slot) {
     uiState.activeSlotId = null;
     ctx.closeInspector();
     renderSlotsView(ctx);
+  });
+
+  host.querySelector("#wardrobe-pick-icon").addEventListener("click", async () => {
+    try {
+      const res = await callApi("pick_slot_icon", [slot.id]);
+      if (!res.cancelled && res.state) {
+        ctx.applyState(res.state);
+        showToast("已更新该槽位自定义封面图");
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   });
 
   host.querySelector("#mode-excl").addEventListener("click", () => {

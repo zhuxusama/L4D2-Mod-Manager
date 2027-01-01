@@ -66,6 +66,27 @@ class ApiBridge:
     def delete_custom_slot(self, slot_id: str) -> dict[str, Any]:
         return _wrap(self._svc.delete_custom_slot, slot_id)
 
+    def sync_slot_icons(self, force: bool = False) -> dict[str, Any]:
+        return _wrap(self._svc.sync_slot_icons, force)
+
+    def pick_slot_icon(self, slot_id: str) -> dict[str, Any]:
+        def _run() -> dict[str, Any]:
+            if self._window is None:
+                raise RuntimeError("当前为纯浏览器模式，不支持本地图片选择器。")
+            import webview
+
+            picked = self._window.create_file_dialog(
+                webview.FileDialog.OPEN,
+                allow_multiple=False,
+                file_types=("Image Files (*.png;*.jpg;*.jpeg;*.webp)", "All files (*.*)"),
+            )
+            if not picked:
+                return {"cancelled": True}
+            st = self._svc.set_slot_icon(slot_id, str(picked[0]))
+            return {"state": st}
+
+        return _wrap(_run)
+
     def restore_all_from_vault(self) -> dict[str, Any]:
         return _wrap(self._svc.restore_all_from_vault)
 

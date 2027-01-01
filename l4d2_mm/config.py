@@ -32,6 +32,12 @@ def get_thumbs_dir() -> Path:
     return d
 
 
+def get_slot_icons_dir() -> Path:
+    d = get_data_dir() / "slot_icons"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def get_backups_dir() -> Path:
     d = get_data_dir() / "backups"
     d.mkdir(parents=True, exist_ok=True)
@@ -170,6 +176,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "launch_options": ["-novid", "-console"],
     "custom_launch_args": "",
     "view_mode": "grid",          # "grid" | "list"
+    "slot_cover_mode": "official",  # "official" (QAQM Wiki artwork) | "mod" (equipped skin cover)
     "theme": "dark",
     "external_vpk_tool": "",
     "auto_bundle_maps": True,
