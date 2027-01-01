@@ -123,8 +123,16 @@ class ApiBridge:
         return _wrap(_run)
 
     # --- Steam Workshop ---
-    def sync_workshop(self, mod_keys: list[str] | None = None, download_thumbs: bool = True) -> dict[str, Any]:
-        return _wrap(self._svc.sync_workshop, mod_keys, download_thumbs)
+    def sync_workshop(
+        self,
+        mod_keys: list[str] | None = None,
+        download_thumbs: bool = True,
+        only_unsynced: bool = False,
+    ) -> dict[str, Any]:
+        return _wrap(self._svc.sync_workshop, mod_keys, download_thumbs, only_unsynced)
+
+    def lookup_workshop_item(self, url_or_id: str) -> dict[str, Any]:
+        return _wrap(self._svc.lookup_workshop_item, url_or_id)
 
     def fetch_workshop_collection(self, url_or_id: str) -> dict[str, Any]:
         return _wrap(self._svc.fetch_workshop_collection, url_or_id)

@@ -5,7 +5,7 @@
  * - Tab 3: Built-in read-only VPK file tree browser & single-file extractor
  */
 
-import { callApi, esc, formatBytes, formatTime, openModal, setLoading, showToast } from "./api.js";
+import { callApi, esc, formatBytes, formatCount, formatTime, openModal, renderSteamBBCode, setLoading, showToast } from "./api.js";
 
 const inspectCache = new Map();
 
@@ -92,6 +92,57 @@ function renderInfoTab(ctx, m, body) {
       ? `<div class="pill pill-bundle" style="align-self:flex-start;">🔗 所属多卷组共 ${m.bundle_size} 卷（启停自动联动）</div>`
       : "";
 
+  const effectsHtml =
+    (m.effects || []).length > 0
+      ? `
+      <div class="effect-box">
+        <div class="field-label" style="margin-bottom:5px;">🔍 实际修改内容（自动解析 VPK 内部文件）</div>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;">
+          ${m.effects.map((ef) => `<span class="pill pill-ws">${esc(ef)}</span>`).join("")}
+        </div>
+      </div>`
+      : "";
+
+  let wsPanelHtml = "";
+  if (m.workshop_id) {
+    const isRemoved = m.ws_status === "removed" || m.ws_status === "banned";
+    const statusBadge = isRemoved
+      ? `<span class="pill pill-danger">⚠ 工坊已下架/绝版（本地留档）</span>`
+      : m.ws_fetched_at > 0
+      ? `<span class="pill pill-ok">✓ 已连创意工坊</span>`
+      : `<span class="pill pill-warn">尚未同步工坊信息</span>`;
+
+    const statsLine =
+      m.ws_fetched_at > 0 && !isRemoved
+        ? `<div class="ws-metrics-row">
+             <span>👥 订阅 <b>${formatCount(m.ws_subscriptions)}</b></span>
+             <span>⭐ 收藏 <b>${formatCount(m.ws_favorited)}</b></span>
+             <span>🕒 更新 <b>${formatTime(m.ws_updated_at).slice(0, 10)}</b></span>
+           </div>`
+        : "";
+
+    const wsTagsHtml =
+      (m.ws_tags || []).length > 0
+        ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;">
+             ${m.ws_tags.map((t) => `<span class="pill pill-cat">${esc(t)}</span>`).join("")}
+           </div>`
+        : "";
+
+    wsPanelHtml = `
+      <div class="ws-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+          ${statusBadge}
+          <button id="insp-sync-ws-one" class="btn btn-ghost btn-xs" title="从 Steam 创意工坊立即刷新此 Mod 的标题、简介与订阅数">↻ 刷新工坊</button>
+        </div>
+        ${statsLine}
+        ${wsTagsHtml}
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+          <button id="insp-open-steam" class="btn btn-blue btn-xs" style="flex:1;" title="直接在已登录的 Steam 客户端打开此工坊页（可看 R18/评论/取消订阅）">🎮 在 Steam 客户端打开</button>
+          <button id="insp-open-ws" class="btn btn-secondary btn-xs" title="用默认浏览器打开工坊网页">🌐 网页</button>
+        </div>
+      </div>`;
+  }
+
   body.innerHTML = `
     ${m.thumb_url ? `<div class="inspector-cover"><img src="${esc(m.thumb_url)}" alt="" /></div>` : ""}
 
@@ -105,13 +156,20 @@ function renderInfoTab(ctx, m, body) {
       </div>
       <div style="display:flex;gap:6px;">
         <button id="insp-open-dir" class="btn btn-secondary btn-xs" title="在资源管理器中定位">📂 定位</button>
-        ${m.workshop_id ? `<button id="insp-open-ws" class="btn btn-blue btn-xs">🌐 工坊页</button>` : ""}
         ${ctx.state.settings.external_vpk_tool ? `<button id="insp-open-ext" class="btn btn-secondary btn-xs">外部打开</button>` : ""}
       </div>
     </div>
 
+    ${effectsHtml}
+    ${wsPanelHtml}
     ${bundleHtml}
     ${mapLaunchHtml}
+
+    ${m.description ? `
+      <div class="field-group">
+        <label class="field-label">📖 工坊 / Mod 简介</label>
+        <div id="insp-desc-box" class="bb-desc-box">${renderSteamBBCode(m.description)}</div>
+      </div>` : ""}
 
     <div class="field-group">
       <label class="field-label">自定义显示标题（零侵入，绝不篡改原 VPK）</label>
@@ -192,12 +250,6 @@ function renderInfoTab(ctx, m, body) {
       <div class="kv-k">修改时间</div><div class="kv-v mono">${formatTime(m.mtime)}</div>
       <div class="kv-k">内容指纹</div><div class="kv-v mono">${esc((m.content_hash || "").slice(0, 16) || "-")}</div>
     </div>
-
-    ${m.description ? `
-      <div class="field-group">
-        <label class="field-label">Mod 简介</label>
-        <div class="raw-code">${esc(m.description)}</div>
-      </div>` : ""}
   `;
 
   // Bind controls
@@ -213,10 +265,43 @@ function renderInfoTab(ctx, m, body) {
     }
   });
 
+  const steamBtn = body.querySelector("#insp-open-steam");
+  if (steamBtn) {
+    steamBtn.addEventListener("click", () => {
+      callApi("open_url", [`steam://url/CommunityFilePage/${m.workshop_id}`]).catch((e) => showToast(e.message, "error"));
+    });
+  }
+
   const wsBtn = body.querySelector("#insp-open-ws");
   if (wsBtn) {
     wsBtn.addEventListener("click", () => {
       callApi("open_url", [`https://steamcommunity.com/sharedfiles/filedetails/?id=${m.workshop_id}`]).catch((e) => showToast(e.message, "error"));
+    });
+  }
+
+  const syncOneBtn = body.querySelector("#insp-sync-ws-one");
+  if (syncOneBtn) {
+    syncOneBtn.addEventListener("click", async () => {
+      setLoading(true, `正在从 Steam 同步 #${m.workshop_id}...`);
+      try {
+        const res = await callApi("sync_workshop", [[m.mod_key], true, false]);
+        ctx.applyState(res.state);
+        showToast(res.removed ? "该工坊条目已下架或设为私密（已标记为绝版留档）" : "已刷新工坊标题、简介与订阅信息");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    });
+  }
+
+  const descBox = body.querySelector("#insp-desc-box");
+  if (descBox) {
+    descBox.addEventListener("click", (e) => {
+      const a = e.target.closest("a[data-ext-url]");
+      if (!a) return;
+      e.preventDefault();
+      callApi("open_url", [a.dataset.extUrl]).catch((err) => showToast(err.message, "error"));
     });
   }
 

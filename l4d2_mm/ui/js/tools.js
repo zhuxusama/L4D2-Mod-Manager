@@ -2,10 +2,11 @@
  * Workshop Sync, Collection Analyzer, Co-op Friend List Diff, and Health Diagnostics Views.
  */
 
-import { callApi, esc, formatBytes, openModal, setLoading, showToast } from "./api.js";
+import { callApi, esc, formatBytes, formatCount, openModal, renderSteamBBCode, setLoading, showToast } from "./api.js";
 import { getCategoryLabel } from "./mods.js";
 
 let lastCollection = null;
+let lastLookupItem = null;
 let lastFriendDiff = null;
 let lastShareBundle = null;
 let lastDiag = null;
@@ -17,26 +18,62 @@ export function renderWorkshopView(ctx) {
   const host = document.getElementById("view-workshop");
   const wsMods = (ctx.state.mods || []).filter((m) => m.workshop_id);
   const syncedCount = wsMods.filter((m) => m.ws_fetched_at > 0).length;
+  const removedMods = wsMods.filter((m) => m.ws_status === "removed" || m.ws_status === "banned");
 
   host.innerHTML = `
     <div class="page-scroll">
       <div class="page-header">
         <div>
           <div class="page-title">Steam 创意工坊联动 & 开黑好友对齐</div>
-          <div class="page-sub">零 DLL 直连 Steam 公开 Web API：自动补全工坊原名/封面、解析合集缺失项、10 秒对齐好友开黑清单</div>
+          <div class="page-sub">零 DLL 直连 Steam 创意工坊：自动拉取真实标题/简介/订阅数、直唤 Steam 客户端订阅管理、排查绝版下架包与合集缺失项</div>
         </div>
+        <button id="ws-open-steam-hub" class="btn btn-blue">🎮 在 Steam 打开 L4D2 工坊</button>
       </div>
 
       <!-- 1. Workshop Metadata Sync -->
       <div class="card">
-        <div class="card-header">
+        <div class="card-header" style="flex-wrap:wrap;">
           <div>
             <div class="card-title">🌐 批量同步 Steam 创意工坊信息</div>
-            <div class="muted" style="margin-top:2px;">已识别本地工坊 Mod <b>${wsMods.length}</b> 个（已同步 ${syncedCount} 个）。同步后自动补全无封面 VPK 的工坊预览图与多卷依赖关系。</div>
+            <div class="muted" style="margin-top:2px;">
+              本地共识别工坊 Mod <b>${wsMods.length}</b> 个（已连工坊 ${syncedCount} 个${removedMods.length ? `，其中 <b>${removedMods.length}</b> 个已下架绝版` : ""}）。新订阅的 Mod 启动时也会自动静默同步。
+            </div>
           </div>
-          <button id="ws-sync-all-btn" class="btn btn-primary" ${wsMods.length === 0 ? "disabled" : ""}>↻ 同步全部工坊 Mod</button>
+          <div style="display:flex;gap:8px;">
+            <button id="ws-sync-missing-btn" class="btn btn-secondary btn-sm" ${wsMods.length === 0 ? "disabled" : ""}>补全未同步</button>
+            <button id="ws-sync-all-btn" class="btn btn-primary btn-sm" ${wsMods.length === 0 ? "disabled" : ""}>↻ 强制全量刷新</button>
+          </div>
         </div>
       </div>
+
+      <!-- 1.5 Single Workshop Item Quick Lookup -->
+      <div class="card">
+        <div class="card-title">🔍 单品工坊链接 / ID 速查（支持直唤 Steam 订阅）</div>
+        <div style="display:flex;gap:8px;">
+          <input id="ws-lookup-input" class="text-input" placeholder="粘贴任意单个创意工坊链接或数字 ID（如 1773537897），立即预览标题、简介与订阅数" />
+          <button id="ws-lookup-btn" class="btn btn-blue">查询详情</button>
+        </div>
+        <div id="ws-lookup-result"></div>
+      </div>
+
+      ${removedMods.length > 0 ? `
+      <div class="card" style="border-color:rgba(245,158,11,0.45);">
+        <div class="card-title">⚠ 工坊已下架 / 本地绝版 Mod (${removedMods.length})</div>
+        <div class="muted" style="font-size:12px;">以下 Mod 在 Steam 创意工坊已被作者删除或设为私密，仅你本地磁盘仍保留有 VPK 副本，请谨慎删除或提前备份！</div>
+        <table class="data-table">
+          <thead><tr><th>本地名称 / ID</th><th>自动识别作用</th><th>体积</th><th>操作</th></tr></thead>
+          <tbody>
+            ${removedMods.map((m) => `
+              <tr>
+                <td><strong>${esc(m.display_title)}</strong> <span class="muted mono">(#${esc(m.workshop_id)})</span></td>
+                <td>${esc(m.effects_text || "-")}</td>
+                <td class="mono muted">${formatBytes(m.file_size)}</td>
+                <td><button class="btn btn-secondary btn-xs" data-ws-loc="${esc(m.mod_key)}">📂 定位备份</button></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>` : ""}
 
       <!-- 2. Collection Importer -->
       <div class="card">
@@ -71,17 +108,32 @@ export function renderWorkshopView(ctx) {
     </div>
   `;
 
-  host.querySelector("#ws-sync-all-btn").addEventListener("click", async () => {
-    setLoading(true, `正在从 Steam 同步 ${wsMods.length} 个工坊项目...`);
+  host.querySelector("#ws-open-steam-hub").addEventListener("click", () => {
+    callApi("open_url", ["steam://url/SteamWorkshopPage/550"]).catch((e) => showToast(e.message, "error"));
+  });
+
+  host.querySelector("#ws-sync-missing-btn").addEventListener("click", () => ctx.syncAllWorkshopNames(false));
+  host.querySelector("#ws-sync-all-btn").addEventListener("click", () => ctx.syncAllWorkshopNames(true));
+
+  host.querySelector("#ws-lookup-btn").addEventListener("click", async () => {
+    const val = host.querySelector("#ws-lookup-input").value.trim();
+    if (!val) return;
+    setLoading(true, "正在查询 Steam 创意工坊...");
     try {
-      const res = await callApi("sync_workshop", [null, true]);
-      ctx.applyState(res.state);
-      showToast(`同步完成：成功拉取 ${res.synced} 个工坊元数据，下载 ${res.thumbs} 张预览图`);
+      lastLookupItem = await callApi("lookup_workshop_item", [val]);
+      renderLookupResult(host.querySelector("#ws-lookup-result"));
     } catch (err) {
-      showToast(`同步失败：${err.message}`, "error");
+      showToast(err.message, "error");
     } finally {
       setLoading(false);
     }
+  });
+  if (lastLookupItem) renderLookupResult(host.querySelector("#ws-lookup-result"));
+
+  host.querySelectorAll("button[data-ws-loc]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      callApi("open_mod_location", [btn.dataset.wsLoc]).catch((e) => showToast(e.message, "error"));
+    });
   });
 
   host.querySelector("#ws-col-fetch-btn").addEventListener("click", async () => {
@@ -123,6 +175,35 @@ export function renderWorkshopView(ctx) {
   if (lastFriendDiff) renderFriendDiff(ctx, host.querySelector("#coop-diff-box"));
 }
 
+function renderLookupResult(host) {
+  if (!lastLookupItem) return;
+  const it = lastLookupItem;
+  host.innerHTML = `
+    <div style="display:flex;gap:14px;padding-top:10px;border-top:1px solid var(--border);align-items:flex-start;flex-wrap:wrap;">
+      ${it.ws_preview_url ? `<img src="${esc(it.ws_preview_url)}" style="width:180px;aspect-ratio:16/9;object-fit:cover;border-radius:8px;border:1px solid var(--border);" alt="" />` : ""}
+      <div style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:6px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:14.5px;">${esc(it.ws_title)}</strong>
+          ${it.installed ? `<span class="pill pill-ok">✓ 本地已安装</span>` : `<span class="pill pill-warn">未安装</span>`}
+        </div>
+        <div class="ws-metrics-row">
+          <span>ID: <b class="mono">${esc(it.workshop_id)}</b></span>
+          <span>👥 订阅 <b>${formatCount(it.ws_subscriptions)}</b></span>
+          <span>⭐ 收藏 <b>${formatCount(it.ws_favorited)}</b></span>
+          <span>体积 <b>${formatBytes(it.ws_file_size)}</b></span>
+        </div>
+        ${it.ws_description ? `<div class="bb-desc-box" style="max-height:130px;">${renderSteamBBCode(it.ws_description)}</div>` : ""}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="lk-open-steam" class="btn btn-primary btn-xs">🎮 在 Steam 客户端打开 / 订阅</button>
+          <button id="lk-open-web" class="btn btn-secondary btn-xs">🌐 浏览器打开</button>
+        </div>
+      </div>
+    </div>
+  `;
+  host.querySelector("#lk-open-steam").addEventListener("click", () => callApi("open_url", [it.steam_uri]));
+  host.querySelector("#lk-open-web").addEventListener("click", () => callApi("open_url", [it.web_url]));
+}
+
 function renderCollectionResult(ctx, host) {
   if (!lastCollection) return;
   const col = lastCollection;
@@ -148,7 +229,10 @@ function renderCollectionResult(ctx, host) {
                 <td>${it.installed ? (it.enabled ? `<span class="pill pill-ok">已启用</span>` : `<span class="pill pill-ws">已安装</span>`) : `<span class="pill pill-warn">未安装</span>`}</td>
                 <td>${esc(it.title)}</td>
                 <td class="mono muted">${esc(it.workshop_id)}</td>
-                <td><button class="btn btn-ghost btn-xs" data-open-url="${esc(it.url)}">${it.installed ? "查看" : "去订阅 ↗"}</button></td>
+                <td>
+                  <button class="btn btn-blue btn-xs" data-open-url="steam://url/CommunityFilePage/${esc(it.workshop_id)}">🎮 Steam 打开</button>
+                  <button class="btn btn-ghost btn-xs" data-open-url="${esc(it.url)}">网页 ↗</button>
+                </td>
               </tr>
             `).join("")}
           </tbody>

@@ -224,6 +224,9 @@ function renderCardHtml(ctx, m) {
   if (m.has_vscript || m.has_weapon_script) {
     badges.push(`<span class="pill pill-script" title="含脚本或武器数值修改，官服对抗可能受限">⚠ 脚本</span>`);
   }
+  if (m.ws_status === "removed") {
+    badges.push(`<span class="pill pill-warn" title="Steam 创意工坊已下架，本地绝版留档">绝版</span>`);
+  }
   if (m.parse_status !== "ok") {
     badges.push(`<span class="pill pill-danger">损坏</span>`);
   }
@@ -251,7 +254,7 @@ function renderCardHtml(ctx, m) {
             <span class="slider"></span>
           </label>
         </div>
-        <div class="mod-sub" title="${esc(m.filename)}">${esc(subLabel ? `${catLabel} · ${subLabel}` : catLabel)}${m.author ? ` · ${esc(m.author)}` : ""}</div>
+        <div class="mod-sub" title="${esc(m.effects_text || m.filename)}">${esc(m.effects_text || (subLabel ? `${catLabel} · ${subLabel}` : catLabel))}</div>
         <div class="mod-meta-row">
           <div style="display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden;">
             ${srcBadge}

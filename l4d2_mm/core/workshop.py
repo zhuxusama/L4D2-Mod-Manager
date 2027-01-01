@@ -56,6 +56,7 @@ def fetch_published_file_details(
     workshop_ids: list[str],
     batch_size: int = 50,
     timeout: float = 15.0,
+    include_removed: bool = True,
 ) -> list[dict[str, Any]]:
     """Fetch public Steam Workshop metadata for a list of workshop IDs."""
     clean_ids = [str(w).strip() for w in workshop_ids if str(w).strip().isdigit()]
@@ -73,9 +74,38 @@ def fetch_published_file_details(
         details = data.get("response", {}).get("publishedfiledetails", [])
         for item in details:
             wid = str(item.get("publishedfileid") or "")
-            if not wid or item.get("result") != 1:
+            if not wid:
                 continue
-            tags = [str(t.get("tag")) for t in (item.get("tags") or []) if isinstance(t, dict) and t.get("tag")]
+            res_code = item.get("result")
+            if res_code != 1:
+                if include_removed:
+                    results.append(
+                        {
+                            "workshop_id": wid,
+                            "ws_title": "",
+                            "ws_author": "",
+                            "ws_author_id": "",
+                            "ws_preview_url": "",
+                            "ws_thumb_file": "",
+                            "ws_description": "",
+                            "ws_tags": [],
+                            "ws_children": [],
+                            "ws_updated_at": 0,
+                            "ws_file_size": 0,
+                            "ws_status": "removed",
+                            "ws_subscriptions": 0,
+                            "ws_favorited": 0,
+                            "ws_views": 0,
+                        }
+                    )
+                continue
+
+            status = "banned" if item.get("banned") else "ok"
+            tags = [
+                str(t.get("tag"))
+                for t in (item.get("tags") or [])
+                if isinstance(t, dict) and t.get("tag")
+            ]
             children = [
                 str(c.get("publishedfileid"))
                 for c in (item.get("children") or [])
@@ -94,9 +124,27 @@ def fetch_published_file_details(
                     "ws_children": children,
                     "ws_updated_at": int(item.get("time_updated") or 0),
                     "ws_file_size": int(item.get("file_size") or 0),
+                    "ws_status": status,
+                    "ws_subscriptions": int(item.get("subscriptions") or 0),
+                    "ws_favorited": int(item.get("favorited") or 0),
+                    "ws_views": int(item.get("views") or 0),
                 }
             )
     return results
+
+
+def lookup_workshop_item(url_or_id: str, timeout: float = 15.0) -> dict[str, Any]:
+    """Fetch full details for a single Steam Workshop item URL or numeric ID."""
+    wid = extract_workshop_id(url_or_id)
+    if not wid:
+        raise ValueError("无法识别工坊 ID，请粘贴有效的 Steam 创意工坊链接或数字 ID。")
+    items = fetch_published_file_details([wid], timeout=timeout, include_removed=True)
+    if not items or items[0]["ws_status"] == "removed":
+        raise ValueError(f"工坊项目 #{wid} 未找到，可能已被作者删除或设为仅好友可见。")
+    item = items[0]
+    item["web_url"] = f"https://steamcommunity.com/sharedfiles/filedetails/?id={wid}"
+    item["steam_uri"] = f"steam://url/CommunityFilePage/{wid}"
+    return item
 
 
 def download_preview_thumbnail(preview_url: str, workshop_id: str, thumbs_dir: Path, timeout: float = 10.0) -> str:
@@ -138,7 +186,7 @@ def fetch_collection_details(url_or_id: str, timeout: float = 15.0) -> dict[str,
     ]
 
     # Fetch collection header + all children in one pass
-    all_details = fetch_published_file_details([col_id] + child_ids, timeout=timeout)
+    all_details = fetch_published_file_details([col_id] + child_ids, timeout=timeout, include_removed=False)
     by_id = {d["workshop_id"]: d for d in all_details}
     col_meta = by_id.get(col_id, {})
 

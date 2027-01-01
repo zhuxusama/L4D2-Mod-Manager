@@ -147,3 +147,153 @@ class SlotRegistry:
         if any(p.startswith("materials/") for p in paths):
             return "争抢槽位：模型 / 环境贴图"
         return "共享资源文件冲突"
+
+    def summarize_mod_effects(self, entry_paths: list[str], map_chapters: list[dict[str, Any]] | None = None) -> list[str]:
+        """Generate crisp human-readable Chinese labels describing what a VPK actually modifies
+        in Left 4 Dead 2, so users immediately know what even an unnamed/deleted mod does."""
+        effects: list[str] = []
+
+        def add(label: str) -> None:
+            if label not in effects:
+                effects.append(label)
+
+        bsp_count = 0
+        has_surv_mdl = False
+        has_arms_mdl = False
+        has_weapon_mdl = False
+        has_inf_mdl = False
+        has_vgui_portrait = False
+        has_loading_bg = False
+        has_spinner = False
+        has_mainmenu = False
+        has_spray = False
+        has_hud = False
+        has_crosshair = False
+        has_tank_bgm = False
+        has_music = False
+        has_voice = False
+        has_weapon_sfx = False
+        has_vscript = False
+        has_weapon_script = False
+        has_skybox = False
+        has_fx = False
+        has_vehicle = False
+        has_props = False
+
+        for raw_p in entry_paths:
+            p = raw_p.lower()
+            if p in ("addoninfo.txt", "addonimage.jpg", "addonimage.vtf"):
+                continue
+
+            if p.startswith("maps/") and p.endswith(".bsp"):
+                bsp_count += 1
+            elif p.startswith("models/survivors/") and p.endswith(".mdl"):
+                has_surv_mdl = True
+            elif ("v_arms_" in p or "models/weapons/arms/" in p) and p.endswith(".mdl"):
+                has_arms_mdl = True
+            elif p.startswith(("models/weapons/", "models/v_models/", "models/w_models/")) and p.endswith(".mdl"):
+                has_weapon_mdl = True
+            elif p.startswith("models/infected/") and p.endswith(".mdl"):
+                has_inf_mdl = True
+            elif p.startswith("models/props_vehicles/"):
+                has_vehicle = True
+            elif p.startswith("models/props"):
+                has_props = True
+
+            if "transitionstatssurvivor" in p or "loading_background" in p or "loadingscreen" in p:
+                has_loading_bg = True
+            elif "l4d_spinner" in p or "spinner" in p:
+                has_spinner = True
+            elif "mainmenu" in p or "background0" in p or p.startswith("media/l4d2_background"):
+                has_mainmenu = True
+            elif p == "scripts/sprays_manifest.txt" or p.startswith("materials/vgui/logos/"):
+                has_spray = True
+            elif "crosshair" in p:
+                has_crosshair = True
+            elif p.startswith("materials/vgui/") and any(k in p for k in ("s_panel_", "select_", "hud_icon_")):
+                has_vgui_portrait = True
+            elif p.startswith(("resource/ui/", "scripts/hudlayout")):
+                has_hud = True
+
+            if p.startswith("sound/music/tank"):
+                has_tank_bgm = True
+            elif p.startswith("sound/music/"):
+                has_music = True
+            elif p.startswith("sound/player/survivor/voice/"):
+                has_voice = True
+            elif p.startswith("sound/weapons/"):
+                has_weapon_sfx = True
+
+            if p.startswith(("scripts/vscripts/", "modes/")):
+                has_vscript = True
+            elif p.startswith("scripts/weapon_") and p.endswith(".txt"):
+                has_weapon_script = True
+
+            if p.startswith(("materials/skybox/", "materials/correction/")):
+                has_skybox = True
+            elif p.startswith(("particles/", "materials/effects/", "materials/decals/", "materials/particle/")):
+                has_fx = True
+
+        if bsp_count > 0 or (map_chapters and len(map_chapters) > 0):
+            cnt = len(map_chapters) if map_chapters else bsp_count
+            add(f"自定义战役地图 ({cnt}关)" if cnt > 1 else "自定义地图")
+        if has_surv_mdl:
+            add("角色外观模型")
+        if has_arms_mdl:
+            add("第一人称手臂")
+        if has_vgui_portrait:
+            add("角色头像/立绘")
+        if has_weapon_mdl:
+            add("武器外观模型")
+        if has_inf_mdl:
+            add("感染者外观模型")
+        if has_loading_bg:
+            add("过关结算/加载背景")
+        if has_spinner:
+            add("加载转圈图标")
+        if has_mainmenu:
+            add("主菜单背景")
+        if has_spray:
+            add("自定义喷漆")
+        if has_crosshair:
+            add("准星样式")
+        if has_hud and not has_loading_bg:
+            add("HUD 界面布局")
+        if has_tank_bgm:
+            add("坦克 BGM")
+        elif has_music:
+            add("背景音乐")
+        if has_voice:
+            add("角色语音")
+        if has_weapon_sfx:
+            add("武器音效")
+        if has_vscript:
+            add("VScript 玩法脚本")
+        if has_weapon_script:
+            add("武器数值脚本")
+        if has_skybox:
+            add("天空盒/色调")
+        if has_fx:
+            add("粒子/光影特效")
+        if has_vehicle:
+            add("载具/救援车")
+        elif has_props:
+            add("场景道具")
+
+        if not effects:
+            if any(p.startswith("materials/vgui/") for p in entry_paths):
+                add("界面贴图/图标")
+            elif any(p.startswith("materials/models/") for p in entry_paths):
+                add("模型贴图重绘")
+            elif any(p.startswith("materials/") for p in entry_paths):
+                add("材质贴图替换")
+            elif any(p.startswith("sound/") for p in entry_paths):
+                add("游戏音效替换")
+            elif any(p.startswith("resource/") for p in entry_paths):
+                add("字体/界面文本")
+            elif len(entry_paths) == 0:
+                add("空包/占位包")
+            else:
+                add("通用资源包")
+
+        return effects[:4]

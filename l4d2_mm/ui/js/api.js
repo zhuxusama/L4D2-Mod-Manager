@@ -71,6 +71,44 @@ export function formatTime(ts) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+export function formatCount(num) {
+  const n = Number(num || 0);
+  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
+
+/**
+ * Safely render Steam Workshop BBCode descriptions into clean readable HTML.
+ */
+export function renderSteamBBCode(raw) {
+  if (!raw) return "";
+  let s = esc(raw).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  // Headings
+  s = s.replace(/\[h[123]\]([\s\S]*?)\[\/h[123]\]/gi, '<div class="bb-h">$1</div>');
+  // Bold / Italic / Underline / Strike
+  s = s.replace(/\[b\]([\s\S]*?)\[\/b\]/gi, "<strong>$1</strong>");
+  s = s.replace(/\[i\]([\s\S]*?)\[\/i\]/gi, "<em>$1</em>");
+  s = s.replace(/\[u\]([\s\S]*?)\[\/u\]/gi, "<u>$1</u>");
+  s = s.replace(/\[strike\]([\s\S]*?)\[\/strike\]/gi, "<s>$1</s>");
+  // URLs: [url=https://...]label[/url] and [url]https://...[/url]
+  s = s.replace(
+    /\[url=(https?:\/\/[^\]]+)\]([\s\S]*?)\[\/url\]/gi,
+    '<a href="#" class="bb-link" data-ext-url="$1">$2</a>'
+  );
+  s = s.replace(
+    /\[url\](https?:\/\/[^\[]+)\[\/url\]/gi,
+    '<a href="#" class="bb-link" data-ext-url="$1">$1</a>'
+  );
+  // Strip noisy tags we don't need raw
+  s = s.replace(/\[\/?(?:list|olist|table|tr|td|th|quote|code|spoiler|noparse|img)[^\]]*\]/gi, "");
+  s = s.replace(/\[\*\]/g, "• ");
+  s = s.replace(/\[hr\]\[\/hr\]/gi, "<hr class='bb-hr'/>");
+  // Collapse excessive blank lines
+  s = s.replace(/\n{3,}/g, "\n\n").trim();
+  return s.replace(/\n/g, "<br/>");
+}
+
 export function showToast(msg, type = "info") {
   const host = document.getElementById("toast-container");
   if (!host) return;

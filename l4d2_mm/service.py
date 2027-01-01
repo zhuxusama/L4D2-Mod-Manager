@@ -48,6 +48,7 @@ from l4d2_mm.core.workshop import (
     download_preview_thumbnail,
     fetch_collection_details,
     fetch_published_file_details,
+    lookup_workshop_item,
 )
 from l4d2_mm.db import Database
 
@@ -241,14 +242,20 @@ class ModManagerService:
 
         for m in mods:
             m["conflict"] = mod_conflict_summary.get(m["mod_key"])
+            mod_paths = all_entries_map.get(m["mod_key"], [])
             auto_slots, role_tag = self.slots.match_mod_slots(
-                all_entries_map.get(m["mod_key"], []),
+                mod_paths,
                 m["category"],
                 m["is_map"],
             )
             m["auto_slots"] = auto_slots
             m["slots"] = m["custom_slots"] if m["custom_slots"] else auto_slots
             m["slot_role"] = role_tag
+            m["effects"] = self.slots.summarize_mod_effects(mod_paths, m["map_chapters"])
+            m["effects_text"] = " · ".join(m["effects"])
+            m["has_ws_update"] = bool(
+                m["ws_updated_at"] > 0 and m["mtime"] > 0 and (m["ws_updated_at"] - m["mtime"]) > 86400
+            )
 
         # Build enriched Slot Wall cards (official + user custom slots)
         custom_slots = self.db.list_custom_slots()
@@ -328,7 +335,13 @@ class ModManagerService:
         numeric_ws_count = sum(
             1
             for m in mods
-            if m["workshop_id"] and m["display_title"].strip().isdigit()
+            if m["workshop_id"] and m["display_title"].strip().isdigit() and m["ws_status"] != "removed"
+        )
+        unsynced_ws_count = sum(
+            1 for m in mods if m["workshop_id"] and m["ws_fetched_at"] <= 0
+        )
+        removed_ws_count = sum(
+            1 for m in mods if m["workshop_id"] and m["ws_status"] in ("removed", "banned")
         )
 
         # Category counts
@@ -366,6 +379,8 @@ class ModManagerService:
             "conflict_pairs": conflicts["pair_count"],
             "conflict_groups": conflicts["group_count"],
             "numeric_ws_count": numeric_ws_count,
+            "unsynced_ws_count": unsynced_ws_count,
+            "removed_ws_count": removed_ws_count,
             "missing_official_icons": missing_official_icons,
         }
 
@@ -704,25 +719,28 @@ class ModManagerService:
         self,
         mod_keys: list[str] | None = None,
         download_thumbs: bool = True,
+        only_unsynced: bool = False,
     ) -> dict[str, Any]:
         mods = self.db.list_mods_joined()
         target_set = {canonical_mod_key(k) for k in mod_keys} if mod_keys else None
 
         ws_mods = [
             m for m in mods
-            if m["workshop_id"] and (target_set is None or m["mod_key"] in target_set)
+            if m["workshop_id"]
+            and (target_set is None or m["mod_key"] in target_set)
+            and (not only_unsynced or m["ws_fetched_at"] <= 0)
         ]
         ws_ids = sorted({m["workshop_id"] for m in ws_mods})
         if not ws_ids:
-            return {"synced": 0, "thumbs": 0, "state": self.get_full_state()}
+            return {"synced": 0, "removed": 0, "thumbs": 0, "state": self.get_full_state()}
 
-        details = fetch_published_file_details(ws_ids)
+        details = fetch_published_file_details(ws_ids, include_removed=True)
         thumbs_downloaded = 0
         if download_thumbs:
             has_vpk_thumb = {m["workshop_id"]: bool(m["thumb_file"]) for m in ws_mods}
             for item in details:
                 wid = item["workshop_id"]
-                if item["ws_preview_url"] and not has_vpk_thumb.get(wid):
+                if item.get("ws_preview_url") and not has_vpk_thumb.get(wid):
                     tf = download_preview_thumbnail(item["ws_preview_url"], wid, self.thumbs_dir)
                     if tf:
                         item["ws_thumb_file"] = tf
@@ -730,11 +748,22 @@ class ModManagerService:
 
         self.db.upsert_workshop_items(details)
         self.scanner._reconcile_multipart_bundles()
+        ok_count = sum(1 for d in details if d.get("ws_status") == "ok")
+        removed_count = sum(1 for d in details if d.get("ws_status") != "ok")
         return {
-            "synced": len(details),
+            "synced": ok_count,
+            "removed": removed_count,
             "thumbs": thumbs_downloaded,
             "state": self.get_full_state(),
         }
+
+    def lookup_workshop_item(self, url_or_id: str) -> dict[str, Any]:
+        item = lookup_workshop_item(url_or_id)
+        mods = self.db.list_mods_joined()
+        local = next((m for m in mods if m["workshop_id"] == item["workshop_id"]), None)
+        item["installed"] = local is not None
+        item["mod_key"] = local["mod_key"] if local else ""
+        return item
 
     def fetch_workshop_collection(self, url_or_id: str) -> dict[str, Any]:
         col = fetch_collection_details(url_or_id)

@@ -99,6 +99,10 @@ CREATE TABLE IF NOT EXISTS workshop_cache (
     ws_children_json TEXT NOT NULL DEFAULT '[]',
     ws_updated_at INTEGER NOT NULL DEFAULT 0,
     ws_file_size INTEGER NOT NULL DEFAULT 0,
+    ws_status TEXT NOT NULL DEFAULT 'ok',
+    ws_subscriptions INTEGER NOT NULL DEFAULT 0,
+    ws_favorited INTEGER NOT NULL DEFAULT 0,
+    ws_views INTEGER NOT NULL DEFAULT 0,
     fetched_at REAL NOT NULL DEFAULT 0
 );
 
@@ -149,6 +153,18 @@ class Database:
                 self._conn.execute(
                     "ALTER TABLE mod_user_meta ADD COLUMN custom_slots_json TEXT NOT NULL DEFAULT '[]'"
                 )
+            ws_cols = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(workshop_cache)").fetchall()
+            }
+            for col_name, col_def in (
+                ("ws_status", "TEXT NOT NULL DEFAULT 'ok'"),
+                ("ws_subscriptions", "INTEGER NOT NULL DEFAULT 0"),
+                ("ws_favorited", "INTEGER NOT NULL DEFAULT 0"),
+                ("ws_views", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col_name not in ws_cols:
+                    self._conn.execute(f"ALTER TABLE workshop_cache ADD COLUMN {col_name} {col_def}")
             self._conn.commit()
 
     def close(self) -> None:
@@ -276,7 +292,8 @@ class Database:
             u.custom_title, u.custom_category, u.custom_subcategory, u.custom_slots_json, u.notes,
             u.favorite, u.rating, u.tags_json, u.bundle_id, u.safe_for_versus,
             w.ws_title, w.ws_author, w.ws_author_id, w.ws_preview_url, w.ws_thumb_file,
-            w.ws_description, w.ws_tags_json, w.ws_children_json, w.ws_updated_at, w.fetched_at
+            w.ws_description, w.ws_tags_json, w.ws_children_json, w.ws_updated_at,
+            w.ws_status, w.ws_subscriptions, w.ws_favorited, w.ws_views, w.fetched_at
         FROM mods m
         LEFT JOIN mod_user_meta u ON m.mod_key = u.mod_key
         LEFT JOIN workshop_cache w ON m.workshop_id != '' AND m.workshop_id = w.workshop_id
@@ -350,6 +367,10 @@ class Database:
                     "ws_tags": _loads_safe(d.get("ws_tags_json"), []),
                     "ws_children": _loads_safe(d.get("ws_children_json"), []),
                     "ws_updated_at": int(d.get("ws_updated_at") or 0),
+                    "ws_status": d.get("ws_status") or "",
+                    "ws_subscriptions": int(d.get("ws_subscriptions") or 0),
+                    "ws_favorited": int(d.get("ws_favorited") or 0),
+                    "ws_views": int(d.get("ws_views") or 0),
                     "ws_fetched_at": float(d.get("fetched_at") or 0),
                 }
             )
@@ -552,19 +573,24 @@ class Database:
                         INSERT INTO workshop_cache(
                             workshop_id, ws_title, ws_author, ws_author_id, ws_preview_url,
                             ws_thumb_file, ws_description, ws_tags_json, ws_children_json,
-                            ws_updated_at, ws_file_size, fetched_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ws_updated_at, ws_file_size, ws_status, ws_subscriptions,
+                            ws_favorited, ws_views, fetched_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(workshop_id) DO UPDATE SET
-                            ws_title = excluded.ws_title,
+                            ws_title = CASE WHEN excluded.ws_title != '' THEN excluded.ws_title ELSE workshop_cache.ws_title END,
                             ws_author = CASE WHEN excluded.ws_author != '' THEN excluded.ws_author ELSE workshop_cache.ws_author END,
-                            ws_author_id = excluded.ws_author_id,
-                            ws_preview_url = excluded.ws_preview_url,
+                            ws_author_id = CASE WHEN excluded.ws_author_id != '' THEN excluded.ws_author_id ELSE workshop_cache.ws_author_id END,
+                            ws_preview_url = CASE WHEN excluded.ws_preview_url != '' THEN excluded.ws_preview_url ELSE workshop_cache.ws_preview_url END,
                             ws_thumb_file = CASE WHEN excluded.ws_thumb_file != '' THEN excluded.ws_thumb_file ELSE workshop_cache.ws_thumb_file END,
-                            ws_description = excluded.ws_description,
-                            ws_tags_json = excluded.ws_tags_json,
-                            ws_children_json = excluded.ws_children_json,
-                            ws_updated_at = excluded.ws_updated_at,
-                            ws_file_size = excluded.ws_file_size,
+                            ws_description = CASE WHEN excluded.ws_description != '' THEN excluded.ws_description ELSE workshop_cache.ws_description END,
+                            ws_tags_json = CASE WHEN excluded.ws_status = 'ok' THEN excluded.ws_tags_json ELSE workshop_cache.ws_tags_json END,
+                            ws_children_json = CASE WHEN excluded.ws_status = 'ok' THEN excluded.ws_children_json ELSE workshop_cache.ws_children_json END,
+                            ws_updated_at = CASE WHEN excluded.ws_updated_at > 0 THEN excluded.ws_updated_at ELSE workshop_cache.ws_updated_at END,
+                            ws_file_size = CASE WHEN excluded.ws_file_size > 0 THEN excluded.ws_file_size ELSE workshop_cache.ws_file_size END,
+                            ws_status = excluded.ws_status,
+                            ws_subscriptions = CASE WHEN excluded.ws_status = 'ok' THEN excluded.ws_subscriptions ELSE workshop_cache.ws_subscriptions END,
+                            ws_favorited = CASE WHEN excluded.ws_status = 'ok' THEN excluded.ws_favorited ELSE workshop_cache.ws_favorited END,
+                            ws_views = CASE WHEN excluded.ws_status = 'ok' THEN excluded.ws_views ELSE workshop_cache.ws_views END,
                             fetched_at = excluded.fetched_at
                         """,
                         (
@@ -579,6 +605,10 @@ class Database:
                             json.dumps(it.get("ws_children") or [], ensure_ascii=False),
                             int(it.get("ws_updated_at") or 0),
                             int(it.get("ws_file_size") or 0),
+                            str(it.get("ws_status") or "ok"),
+                            int(it.get("ws_subscriptions") or 0),
+                            int(it.get("ws_favorited") or 0),
+                            int(it.get("ws_views") or 0),
                             now,
                         ),
                     )

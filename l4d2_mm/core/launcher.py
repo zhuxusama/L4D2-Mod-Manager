@@ -79,6 +79,9 @@ def open_with_external_tool(tool_path: str, vpk_path: str | Path) -> None:
 def open_external_url(url: str) -> None:
     if not url.startswith(("https://", "http://", "steam://")):
         raise ValueError("不支持的链接协议")
+    if os.name == "nt" and url.startswith("steam://"):
+        os.startfile(url)  # type: ignore[attr-defined]
+        return
     webbrowser.open(url)
 
 

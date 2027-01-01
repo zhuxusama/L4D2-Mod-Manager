@@ -145,12 +145,13 @@ const ctx = {
     }
   },
 
-  async syncAllWorkshopNames() {
-    setLoading(true, "正在从 Steam 创意工坊批量拉取正式标题与封面...");
+  async syncAllWorkshopNames(forceAll = false) {
+    setLoading(true, forceAll ? "正在强制全量刷新 Steam 创意工坊信息..." : "正在从 Steam 创意工坊批量拉取标题与简介...");
     try {
-      const res = await callApi("sync_workshop", [null, true]);
+      const res = await callApi("sync_workshop", [null, true, !forceAll]);
       this.applyState(res.state);
-      showToast(`同步成功：更新了 ${res.synced} 个工坊标题，补全 ${res.thumbs} 张预览图`);
+      const rm = res.removed ? `（另有 ${res.removed} 个已下架绝版）` : "";
+      showToast(`工坊同步完成：更新 ${res.synced} 个 Mod${rm}`);
     } catch (err) {
       showToast(`同步失败：${err.message}`, "error");
     } finally {
@@ -304,11 +305,33 @@ async function runScan(force = false) {
     ctx.applyState(res.state);
     const st = res.scan_stats;
     showToast(`扫描完成：共 ${st.total} 个（新解析 ${st.parsed} / 缓存命中 ${st.cached}，耗时 ${st.elapsed_ms}ms）`);
+    autoSyncUnsyncedWorkshop(res.state);
   } catch (err) {
     showToast(err.message, "error");
   } finally {
     setLoading(false);
   }
+}
+
+let wsAutoSyncRunning = false;
+function autoSyncUnsyncedWorkshop(state) {
+  const unsynced = (state && state.stats && state.stats.unsynced_ws_count) || 0;
+  if (unsynced <= 0 || wsAutoSyncRunning) return;
+  wsAutoSyncRunning = true;
+  callApi("sync_workshop", [null, true, true])
+    .then((res) => {
+      if (res && res.state) {
+        ctx.applyState(res.state);
+        if (res.synced > 0 || res.removed > 0) {
+          const rm = res.removed ? `，${res.removed} 个已下架绝版` : "";
+          showToast(`🌐 已自动同步 ${res.synced} 个 Steam 创意工坊标题与简介${rm}`);
+        }
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      wsAutoSyncRunning = false;
+    });
 }
 
 function isExternalFileDrag(e) {
@@ -521,6 +544,8 @@ async function init() {
       if (st.total > 0) {
         showToast(`已加载 ${st.total} 个 Mod（耗时 ${st.elapsed_ms}ms）`);
       }
+      // Seamlessly fetch missing Steam Workshop titles/descriptions in background
+      autoSyncUnsyncedWorkshop(scanRes.state);
     } else {
       const st = await callApi("get_full_state", []);
       ctx.applyState(st);

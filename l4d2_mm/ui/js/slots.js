@@ -573,6 +573,7 @@ function renderWardrobeCard(m, slot, exclusiveMode) {
         <div class="card-badges-overlay">
           ${m.slot_role ? `<span class="pill pill-ws">${esc(m.slot_role)}</span>` : ""}
           ${multiSlotCount > 1 ? `<span class="pill pill-bundle" title="此包同时修改了 ${multiSlotCount} 个角色/武器槽位">多槽位 ×${multiSlotCount}</span>` : ""}
+          ${m.ws_status === "removed" ? `<span class="pill pill-warn" title="Steam 创意工坊已下架或删除，本地绝版留档">绝版</span>` : ""}
         </div>
       </div>
       <div class="mod-card-body">
@@ -581,6 +582,7 @@ function renderWardrobeCard(m, slot, exclusiveMode) {
           <span class="muted mono" style="font-size:11px;">${formatBytes(m.file_size)}</span>
         </div>
         <div class="mod-title" title="${esc(m.display_title)}">${esc(m.display_title)}</div>
+        <div class="mod-effect-line" title="${esc(m.effects_text || m.filename)}">${esc(m.effects_text || m.filename)}</div>
         <div class="mod-sub mono" title="${esc(m.filename)}">${esc(m.filename)}</div>
         <div style="display:flex;align-items:center;gap:6px;margin-top:auto;padding-top:8px;border-top:1px solid var(--border);">
           ${actionsHtml}
