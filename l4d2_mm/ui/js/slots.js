@@ -5,6 +5,7 @@
  */
 
 import { callApi, esc, formatBytes, openModal, setLoading, showToast } from "./api.js";
+import { openConflictCompareModal } from "./inspector.js";
 
 const uiState = {
   groupFilter: "all",
@@ -527,6 +528,13 @@ function renderSlotWardrobe(ctx, host, slot) {
         return;
       }
 
+      const cmpBtn = e.target.closest("[data-wact='compare']");
+      if (cmpBtn) {
+        e.stopPropagation();
+        openConflictCompareModal(ctx, cmpBtn.dataset.key);
+        return;
+      }
+
       const inspBtn = e.target.closest("button[data-wact='inspect']");
       if (inspBtn) {
         e.stopPropagation();
@@ -570,9 +578,9 @@ function renderWardrobeCard(ctx, m, slot, exclusiveMode) {
   } else if (isCleanActive) {
     statusPill = `<span class="pill pill-ok" title="与任何已启用 Mod 均无文件冲突">✓ 正常生效 #${m.priority_rank}</span>`;
   } else if (isWinningConflict) {
-    statusPill = `<span class="pill pill-ws" title="正在生效，且覆盖了：${esc(partnerNames)}">🏆 生效中 (覆盖${conf.partners.length}项) #${m.priority_rank}</span>`;
+    statusPill = `<button class="pill pill-ws pill-clickable" data-wact="compare" data-key="${esc(m.mod_key)}" title="点击弹出大图并排对比全部 ${conf.partners.length + 1} 个冲突项（覆盖：${esc(partnerNames)}）">🏆 生效中 (点此对比${conf.partners.length + 1}项)</button>`;
   } else {
-    statusPill = `<span class="pill pill-danger" title="被更高优先级的 Mod 覆盖了 ${conf.loses_files} 个文件：${esc(partnerNames)}">⚡ 被覆盖 (${conf.loses_files}文件) #${m.priority_rank}</span>`;
+    statusPill = `<button class="pill pill-danger pill-clickable" data-wact="compare" data-key="${esc(m.mod_key)}" title="点击弹出大图并排对比全部 ${conf.partners.length + 1} 个冲突项（对手：${esc(partnerNames)}）">⚡ 被覆盖 (点此对比${conf.partners.length + 1}项)</button>`;
   }
 
   let actionsHtml = "";
@@ -585,6 +593,7 @@ function renderWardrobeCard(ctx, m, slot, exclusiveMode) {
     } else {
       actionsHtml = `
         <button class="btn btn-primary btn-sm" style="flex:1;" data-wact="equip" data-key="${esc(m.mod_key)}">✓ 就用这套</button>
+        ${conf ? `<button class="btn btn-secondary btn-sm" data-wact="compare" data-key="${esc(m.mod_key)}">对比</button>` : ""}
         <button class="btn btn-ghost btn-sm" data-wact="inspect" data-key="${esc(m.mod_key)}">详情</button>
       `;
     }
@@ -594,8 +603,8 @@ function renderWardrobeCard(ctx, m, slot, exclusiveMode) {
         <input type="checkbox" data-wact="toggle" data-key="${esc(m.mod_key)}" ${m.enabled ? "checked" : ""} />
         <span class="slider"></span>
       </label>
-      ${isOverridden
-        ? `<button class="btn btn-blue btn-xs" data-wact="promote" data-key="${esc(m.mod_key)}" title="提到同槽最前以覆盖冲突对手">⬆ 排最前</button>`
+      ${conf
+        ? `<button class="btn btn-blue btn-xs" data-wact="compare" data-key="${esc(m.mod_key)}" title="弹出大图并排比较全部 ${conf.partners.length + 1} 个冲突 Mod">⚡ 对比 (${conf.partners.length + 1})</button>`
         : ""}
       <button class="btn btn-ghost btn-xs" style="margin-left:auto;" data-wact="inspect" data-key="${esc(m.mod_key)}">详情</button>
     `;

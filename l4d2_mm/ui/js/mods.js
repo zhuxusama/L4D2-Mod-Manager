@@ -3,6 +3,7 @@
  */
 
 import { callApi, esc, formatBytes, openModal, setLoading, showToast } from "./api.js";
+import { openConflictCompareModal } from "./inspector.js";
 
 const CAT_ICONS = {
   maps: "🗺",
@@ -178,6 +179,13 @@ export function renderModsView(ctx) {
       return;
     }
 
+    const cmpBtn = e.target.closest("[data-action='compare']");
+    if (cmpBtn) {
+      e.stopPropagation();
+      openConflictCompareModal(ctx, cmpBtn.dataset.key);
+      return;
+    }
+
     const favBtn = e.target.closest("button[data-action='fav']");
     if (favBtn) {
       e.stopPropagation();
@@ -216,7 +224,7 @@ function renderCardHtml(ctx, m) {
 
   const badges = [];
   if (m.conflict) {
-    badges.push(`<span class="pill pill-conflict" title="与 ${m.conflict.partners.length} 个 Mod 存在 ${m.conflict.total_files} 个文件冲突">⚡ 冲突 ${m.conflict.total_files}</span>`);
+    badges.push(`<button class="pill pill-conflict pill-clickable" data-action="compare" data-key="${esc(m.mod_key)}" title="点击并排对比全部 ${m.conflict.partners.length + 1} 个冲突项">⚡ 对比 ${m.conflict.partners.length + 1}项</button>`);
   }
   if (m.bundle_size >= 2) {
     badges.push(`<span class="pill pill-bundle" title="多卷合集：共 ${m.bundle_size} 卷，启停自动联动">🔗 ${m.bundle_size}卷</span>`);
@@ -292,7 +300,7 @@ function renderRowHtml(ctx, m) {
       </div>
       <div><span class="pill pill-cat">${esc(catLabel)}</span></div>
       <div style="display:flex;gap:4px;flex-wrap:wrap;">
-        ${m.conflict ? `<span class="pill pill-conflict">⚡ ${m.conflict.total_files}</span>` : ""}
+        ${m.conflict ? `<button class="pill pill-conflict pill-clickable" data-action="compare" data-key="${esc(m.mod_key)}" title="点击并排对比全部 ${m.conflict.partners.length + 1} 个冲突项">⚡ 对比 ${m.conflict.partners.length + 1}项</button>` : ""}
         ${m.bundle_size >= 2 ? `<span class="pill pill-bundle">🔗 ${m.bundle_size}卷</span>` : ""}
         ${m.has_vscript || m.has_weapon_script ? `<span class="pill pill-script">脚本</span>` : ""}
         ${m.storage_location === "vault" ? `<span class="pill pill-vault">隔离</span>` : ""}

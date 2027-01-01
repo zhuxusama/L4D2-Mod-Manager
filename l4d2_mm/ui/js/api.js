@@ -132,14 +132,15 @@ export function setLoading(visible, text = "处理中...") {
   bar.classList.toggle("hidden", !visible);
 }
 
-export function openModal({ title, bodyHtml, confirmText = "确定", danger = false, onConfirm = null, hideConfirm = false }) {
+export function openModal({ title, bodyHtml, confirmText = "确定", danger = false, onConfirm = null, hideConfirm = false, wide = false }) {
   const backdrop = document.getElementById("modal-backdrop");
   const dialog = document.getElementById("modal-dialog");
+  dialog.classList.toggle("modal-wide", Boolean(wide));
   dialog.innerHTML = `
     <div class="modal-title">${esc(title)}</div>
     <div class="modal-body">${bodyHtml}</div>
     <div class="modal-footer">
-      <button id="modal-cancel" class="btn btn-ghost">取消</button>
+      <button id="modal-cancel" class="btn btn-ghost">${hideConfirm ? "关闭" : "取消"}</button>
       ${hideConfirm ? "" : `<button id="modal-confirm" class="btn ${danger ? "btn-danger" : "btn-primary"}">${esc(confirmText)}</button>`}
     </div>
   `;
@@ -147,6 +148,7 @@ export function openModal({ title, bodyHtml, confirmText = "确定", danger = fa
 
   const close = () => {
     backdrop.classList.add("hidden");
+    dialog.classList.remove("modal-wide");
     dialog.innerHTML = "";
   };
   dialog.querySelector("#modal-cancel").addEventListener("click", close);

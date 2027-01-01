@@ -408,53 +408,223 @@ function renderInfoTab(ctx, m, body) {
   });
 }
 
-function renderConflictsTab(ctx, m, body) {
-  const pairs = ((ctx.state.conflicts && ctx.state.conflicts.pairs) || []).filter(
-    (p) => p.winner === m.mod_key || p.loser === m.mod_key
-  );
+/**
+ * Open a wide side-by-side visual comparison modal showing ALL enabled mods
+ * that share contested file(s) with `focusModKey`, so the user can compare
+ * large covers directly and pick 1 to keep in a single click.
+ */
+export function openConflictCompareModal(ctx, focusModKey) {
+  const focusMod = ctx.getMod(focusModKey);
+  if (!focusMod || !focusMod.conflict) {
+    showToast("该 Mod 当前没有文件冲突", "info");
+    return;
+  }
 
+  const conf = focusMod.conflict;
+  const allKeys = [focusMod.mod_key, ...(conf.partners || [])];
+  const competitors = Array.from(new Set(allKeys))
+    .map((k) => ctx.getMod(k))
+    .filter((x) => x && x.enabled)
+    .sort((a, b) => (a.priority_rank || 99999) - (b.priority_rank || 99999));
+
+  if (competitors.length < 2) {
+    showToast("已无冲突项需要比较", "info");
+    return;
+  }
+
+  const memberKeys = competitors.map((x) => x.mod_key);
+  const memberJson = esc(JSON.stringify(memberKeys));
+  const files = conf.files || [];
+
+  const { dialog, close } = openModal({
+    title: `⚡ 冲突大图对比选留（共 ${competitors.length} 个 Mod 争抢同一资源）`,
+    wide: true,
+    hideConfirm: true,
+    bodyHtml: `
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--bg-0);border:1px solid var(--border);border-radius:8px;padding:9px 12px;">
+          <div style="font-size:12.5px;color:var(--text-1);">
+            下方 <b>${competitors.length}</b> 个已启用 Mod 都在改同一个文件，游戏里只有排最前面的 <b>#1</b> 会生效。
+            看封面挑你最想要的，点 <span class="pill pill-ok">✓ 只留这个</span> 即可自动关掉其余 ${competitors.length - 1} 个！
+          </div>
+          <details>
+            <summary style="cursor:pointer;font-size:12px;color:var(--blue);font-weight:600;">查看争抢的 ${conf.total_files} 个文件 ▾</summary>
+            <div class="conflict-files" style="margin-top:6px;min-width:260px;">
+              ${files.map((f) => `<div>${esc(f)}</div>`).join("")}
+              ${conf.truncated ? `<div class="muted">... 还有更多文件</div>` : ""}
+            </div>
+          </details>
+        </div>
+
+        <div class="compare-grid">
+          ${competitors
+            .map((m, idx) => {
+              const isWin = idx === 0;
+              const isFocus = m.mod_key === focusMod.mod_key;
+              const thumb = m.thumb_url
+                ? `<img src="${esc(m.thumb_url)}" alt="" />`
+                : `<div class="mod-thumb-fallback"><span>📦</span></div>`;
+              return `
+                <div class="compare-card ${isWin ? "is-winner" : ""} ${isFocus ? "is-focus" : ""}">
+                  <div class="compare-cover">
+                    ${thumb}
+                    <span class="cg-rank-badge ${isWin ? "badge-win" : "badge-lose"}">
+                      ${isWin ? `🏆 当前生效 #${m.priority_rank}` : `被覆盖 #${m.priority_rank}`}
+                    </span>
+                    ${isFocus ? `<span class="compare-focus-tag">当前选中</span>` : ""}
+                  </div>
+                  <div class="compare-body">
+                    <div class="compare-title" title="${esc(m.display_title)}">${esc(m.display_title)}</div>
+                    <div class="muted mono" style="font-size:11px;display:flex;justify-content:space-between;gap:6px;">
+                      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.effects_text || m.filename)}</span>
+                      <span style="flex-shrink:0;">${formatBytes(m.file_size)}</span>
+                    </div>
+                    ${m.ws_subscriptions > 0 ? `<div class="muted" style="font-size:11px;">👥 ${formatCount(m.ws_subscriptions)} 订阅</div>` : ""}
+                    <div style="display:flex;gap:6px;margin-top:auto;padding-top:8px;">
+                      <button class="btn btn-primary btn-sm" style="flex:1;" data-cmp-act="keep_only" data-target="${esc(m.mod_key)}" data-members="${memberJson}">✓ 只留这个</button>
+                      ${!isWin ? `<button class="btn btn-blue btn-sm" data-cmp-act="promote_top" data-target="${esc(m.mod_key)}" data-members="${memberJson}" title="不禁用其余项，仅将此项提到最前生效">⬆ 排最前</button>` : ""}
+                      <button class="btn btn-ghost btn-sm" data-cmp-act="disable_one" data-target="${esc(m.mod_key)}" data-members="${memberJson}" title="仅关闭此项">关</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+    `,
+  });
+
+  dialog.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-cmp-act]");
+    if (!btn) return;
+    const act = btn.dataset.cmpAct;
+    const target = btn.dataset.target;
+    const members = JSON.parse(btn.dataset.members || "[]");
+
+    setLoading(true, act === "keep_only" ? "正在保留所选并关闭冲突对手..." : "正在调整状态...");
+    try {
+      let st;
+      if (act === "disable_one") {
+        st = await callApi("set_mods_enabled", [[target], false, false]);
+      } else {
+        st = await callApi("resolve_conflict_group", [act, members, target]);
+      }
+      ctx.applyState(st);
+      if (act === "keep_only") {
+        close();
+        showToast("已只保留你选中的 Mod，冲突已全部清除！");
+      } else {
+        // Re-open refreshed comparison if still >= 2 active competitors
+        const remaining = members.filter((k) => {
+          const rm = ctx.getMod(k);
+          return rm && rm.enabled && rm.conflict;
+        });
+        if (remaining.length >= 2) {
+          openConflictCompareModal(ctx, remaining[0]);
+        } else {
+          close();
+          showToast("冲突已解决！");
+        }
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setLoading(false);
+    }
+  });
+}
+
+function renderConflictsTab(ctx, m, body) {
   if (!m.enabled) {
     body.innerHTML = `<div class="empty-state"><div class="empty-icon">💤</div><div>当前 Mod 未启用，不参与冲突计算</div></div>`;
     return;
   }
-  if (pairs.length === 0) {
+  if (!m.conflict) {
     body.innerHTML = `<div class="empty-state"><div class="empty-icon">✅</div><div><strong>零冲突</strong></div><div class="muted">与当前所有已启用 Mod 没有任何文件路径重叠</div></div>`;
     return;
   }
 
-  body.innerHTML = pairs
-    .map((p) => {
-      const isWinner = p.winner === m.mod_key;
-      const otherKey = isWinner ? p.loser : p.winner;
-      const other = ctx.getMod(otherKey);
-      const otherTitle = other ? other.display_title : otherKey;
-      return `
-        <div class="conflict-card sev-${esc(p.severity)}">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span class="pill ${isWinner ? "pill-ok" : "pill-danger"}">
-              ${isWinner ? "🏆 本项覆盖对方" : "⚠ 被对方覆盖"}
-            </span>
-            <span class="muted mono">${p.file_count} 个文件</span>
-          </div>
-          <div style="font-weight:600;font-size:12.5px;">对方：${esc(otherTitle)}</div>
-          <div class="conflict-files">${p.files.map((f) => `<div>${esc(f)}</div>`).join("")}${p.truncated ? `<div class="muted">... 还有更多文件</div>` : ""}</div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            ${!isWinner ? `<button class="btn btn-primary btn-xs" data-act="swap" data-w="${esc(p.winner)}" data-l="${esc(p.loser)}">⬆ 置顶覆盖对方</button>` : ""}
-            <button class="btn btn-secondary btn-xs" data-act="${isWinner ? "disable_loser" : "disable_winner"}" data-w="${esc(p.winner)}" data-l="${esc(p.loser)}">禁用对方</button>
-          </div>
+  const conf = m.conflict;
+  const allKeys = [m.mod_key, ...(conf.partners || [])];
+  const competitors = Array.from(new Set(allKeys))
+    .map((k) => ctx.getMod(k))
+    .filter((x) => x && x.enabled)
+    .sort((a, b) => (a.priority_rank || 99999) - (b.priority_rank || 99999));
+
+  const memberJson = esc(JSON.stringify(competitors.map((x) => x.mod_key)));
+  const files = conf.files || [];
+
+  body.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <button id="insp-open-compare" class="btn btn-primary btn-sm" style="width:100%;">
+        ⛶ 弹出大图并排对比全部 ${competitors.length} 个冲突项
+      </button>
+
+      <details open>
+        <summary style="cursor:pointer;font-size:12px;color:var(--text-1);font-weight:600;">
+          争抢的重叠文件 (${conf.total_files})
+        </summary>
+        <div class="conflict-files" style="margin-top:6px;">
+          ${files.map((f) => `<div>${esc(f)}</div>`).join("")}
+          ${conf.truncated ? `<div class="muted">... 还有更多文件</div>` : ""}
         </div>
-      `;
-    })
-    .join("");
+      </details>
+
+      <div class="nav-label" style="padding:0;">同组全部竞争对手 (${competitors.length} 个，按优先级从高到低)</div>
+
+      ${competitors
+        .map((cm, idx) => {
+          const isWin = idx === 0;
+          const isSelf = cm.mod_key === m.mod_key;
+          return `
+            <div class="conflict-card ${isWin ? "sev-low" : "sev-high"}" style="gap:7px;">
+              <div style="display:flex;gap:8px;align-items:center;">
+                ${cm.thumb_url
+                  ? `<img src="${esc(cm.thumb_url)}" style="width:68px;height:40px;object-fit:cover;border-radius:5px;border:1px solid var(--border);flex-shrink:0;" alt="" />`
+                  : ""}
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:2px;">
+                    <span class="pill ${isWin ? "pill-ok" : "pill-danger"}">
+                      ${isWin ? `🏆 生效 #${cm.priority_rank}` : `⚡ 被盖 #${cm.priority_rank}`}
+                    </span>
+                    ${isSelf ? `<span class="pill pill-ws">当前项</span>` : ""}
+                  </div>
+                  <div style="font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(cm.display_title)}">${esc(cm.display_title)}</div>
+                </div>
+              </div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button class="btn btn-primary btn-xs" style="flex:1;" data-iact="keep_only" data-target="${esc(cm.mod_key)}" data-members="${memberJson}">✓ 只留这个</button>
+                ${!isWin ? `<button class="btn btn-blue btn-xs" data-iact="promote_top" data-target="${esc(cm.mod_key)}" data-members="${memberJson}">⬆ 排最前</button>` : ""}
+                <button class="btn btn-ghost btn-xs" data-iact="disable_one" data-target="${esc(cm.mod_key)}" data-members="${memberJson}">禁用</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+
+  body.querySelector("#insp-open-compare").addEventListener("click", () => {
+    openConflictCompareModal(ctx, m.mod_key);
+  });
 
   body.onclick = async (e) => {
-    const btn = e.target.closest("button[data-act]");
+    const btn = e.target.closest("button[data-iact]");
     if (!btn) return;
-    setLoading(true, "正在调整加载顺序...");
+    const act = btn.dataset.iact;
+    const target = btn.dataset.target;
+    const members = JSON.parse(btn.dataset.members || "[]");
+    setLoading(true, "正在处理冲突...");
     try {
-      const st = await callApi("resolve_conflict", [btn.dataset.act, btn.dataset.w, btn.dataset.l]);
+      let st;
+      if (act === "disable_one") {
+        st = await callApi("set_mods_enabled", [[target], false, false]);
+      } else {
+        st = await callApi("resolve_conflict_group", [act, members, target]);
+      }
       ctx.applyState(st);
-      showToast("冲突处理已生效");
+      showToast(act === "keep_only" ? "已只保留所选 Mod，同组冲突已清除！" : "冲突处理已生效");
     } catch (err) {
       showToast(err.message, "error");
     } finally {

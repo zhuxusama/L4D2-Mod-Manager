@@ -83,8 +83,12 @@ def detect_conflicts(
             pair_files[(winner, loser)].append(entry_path)
             mod_wins[winner].add(entry_path)
             mod_loses[loser].add(entry_path)
-            mod_partners[winner].add(loser)
-            mod_partners[loser].add(winner)
+        # Track ALL co-owners sharing this exact contested file so clicking any loser
+        # pulls out ALL competing mods (e.g. all 3 flashlights, not just the #1 winner)
+        for a in owners:
+            for b in owners:
+                if a != b:
+                    mod_partners[a].add(b)
 
     severity_rank = {"high": 3, "medium": 2, "low": 1}
     pairs_out: list[dict[str, Any]] = []
@@ -109,12 +113,15 @@ def detect_conflicts(
     conflicting_mods = sorted(set(mod_partners.keys()), key=lambda k: rank.get(k, 999999))
     mod_summary: dict[str, dict[str, Any]] = {}
     for mk in conflicting_mods:
-        wins = len(mod_wins.get(mk, set()))
-        loses = len(mod_loses.get(mk, set()))
+        wins_set = mod_wins.get(mk, set())
+        loses_set = mod_loses.get(mk, set())
+        all_files = sorted(wins_set | loses_set)
         mod_summary[mk] = {
-            "wins_files": wins,
-            "loses_files": loses,
-            "total_files": len(mod_wins.get(mk, set()) | mod_loses.get(mk, set())),
+            "wins_files": len(wins_set),
+            "loses_files": len(loses_set),
+            "total_files": len(all_files),
+            "files": all_files[:120],
+            "truncated": len(all_files) > 120,
             "partners": sorted(mod_partners[mk], key=lambda k: rank.get(k, 999999)),
         }
 
