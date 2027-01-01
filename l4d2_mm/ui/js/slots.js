@@ -11,6 +11,7 @@ const uiState = {
   onlyNonEmpty: true,
   sortBy: "conflict", // "conflict" | "count" | "official"
   activeSlotId: null,
+  wardrobeOnlyConflict: false,
   exclusiveOverride: {}, // slotId -> boolean
   autoSyncAttempted: false,
 };
@@ -337,7 +338,9 @@ function renderSlotCardHtml(s, coverMode) {
 
   const displayTitle = s.name === s.cn ? s.cn : `${s.cn} · ${s.name}`;
   const subText = s.has_conflict
-    ? `${s.enabled} 个同时启用（点击挑 1 个）`
+    ? s.exclusive
+      ? `${s.conflict_count || s.enabled} 个撞衫冲突（点击挑 1 个）`
+      : `其中 ${s.conflict_count || s.enabled} 个存在文件冲突`
     : s.active_title
     ? s.active_title
     : s.total > 0
@@ -370,13 +373,18 @@ function renderSlotCardHtml(s, coverMode) {
 }
 
 function renderSlotWardrobe(ctx, host, slot) {
-  const mods = (slot.mod_keys || []).map((k) => ctx.getMod(k)).filter(Boolean);
+  const allMods = (slot.mod_keys || []).map((k) => ctx.getMod(k)).filter(Boolean);
   const exclusiveMode =
     uiState.exclusiveOverride[slot.id] !== undefined
       ? uiState.exclusiveOverride[slot.id]
       : Boolean(slot.exclusive);
 
+  const mods = uiState.wardrobeOnlyConflict
+    ? allMods.filter((m) => Boolean(m.conflict))
+    : allMods;
+
   const displayTitle = slot.name === slot.cn ? slot.cn : `${slot.cn} (${slot.name})`;
+  const cCount = slot.conflict_count || 0;
 
   host.innerHTML = `
     <div class="page-scroll">
@@ -387,21 +395,26 @@ function renderSlotWardrobe(ctx, host, slot) {
             ? `<img class="wardrobe-slot-avatar ${slot.fit === "contain" ? "img-contain" : "img-cover-top"}" src="${esc(slot.official_icon_url)}" alt="" />`
             : ""}
           <div>
-            <div class="page-title" style="display:flex;align-items:center;gap:8px;">
+            <div class="page-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span>${esc(displayTitle)}</span>
               ${slot.has_conflict
-                ? `<span class="pill pill-danger">⚡ 当前同时启用了 ${slot.enabled} 个，存在冲突！</span>`
-                : `<span class="pill ${slot.enabled > 0 ? "pill-ok" : "pill-cat"}">已启用 ${slot.enabled} / 共 ${slot.total}</span>`}
+                ? `<span class="pill pill-danger">⚡ 其中 ${cCount} 个存在真实文件冲突</span>`
+                : `<span class="pill ${slot.enabled > 0 ? "pill-ok" : "pill-cat"}">已启用 ${slot.enabled} / 共 ${slot.total}（零冲突）</span>`}
             </div>
             <div class="page-sub">
               ${exclusiveMode
-                ? "单选换装模式：点选任意卡片即自动启用它，并关掉本槽位其他冲突 Mod（零冲突最省心）"
-                : "多选叠加模式：允许同时开启多个 Mod，如需调整局部覆盖顺序可点击「排本槽最前」"}
+                ? "单选换装模式：点选任意卡片即自动启用它，并关掉本槽位其他 Mod（适合角色/武器皮肤）"
+                : "多选共存模式：不改同一文件的 Mod 可安全同时启用；只有标「被覆盖 / 覆盖他人」的才存在真实文件重叠"}
             </div>
           </div>
         </div>
 
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          ${cCount > 0 ? `
+            <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;">
+              <input id="wardrobe-only-conf" type="checkbox" ${uiState.wardrobeOnlyConflict ? "checked" : ""} />
+              只看冲突项 (${cCount})
+            </label>` : ""}
           <button id="wardrobe-pick-icon" class="btn btn-ghost btn-sm" title="为该槽位选择本地自定义封面图">🎨 换封面图</button>
           <div class="segmented">
             <button id="mode-excl" class="seg-btn ${exclusiveMode ? "active" : ""}">🔒 单选换装</button>
@@ -414,20 +427,29 @@ function renderSlotWardrobe(ctx, host, slot) {
       ${mods.length === 0
         ? `<div class="card"><div class="empty-state">
              <div class="empty-icon">👗</div>
-             <div><strong>「${esc(displayTitle)}」还没有 Mod</strong></div>
-             <div class="muted">直接把 .vpk 或 .zip 拖进窗口即可自动识别归入；也可以在「全部 Mod」右侧详情里手动把任意 Mod 归入此槽位</div>
+             <div><strong>${uiState.wardrobeOnlyConflict ? "本槽位已没有冲突 Mod！" : `「${esc(displayTitle)}」还没有 Mod`}</strong></div>
+             <div class="muted">${uiState.wardrobeOnlyConflict ? "取消勾选「只看冲突项」即可查看全部 Mod" : "直接把 .vpk 或 .zip 拖进窗口即可自动识别归入；也可以在「全部 Mod」右侧详情里手动把任意 Mod 归入此槽位"}</div>
            </div></div>`
         : `<div class="wardrobe-grid">
-             ${mods.map((m) => renderWardrobeCard(m, slot, exclusiveMode)).join("")}
+             ${mods.map((m) => renderWardrobeCard(ctx, m, slot, exclusiveMode)).join("")}
            </div>`}
     </div>
   `;
 
   host.querySelector("#wardrobe-back").addEventListener("click", () => {
     uiState.activeSlotId = null;
+    uiState.wardrobeOnlyConflict = false;
     ctx.closeInspector();
     renderSlotsView(ctx);
   });
+
+  const onlyConfCb = host.querySelector("#wardrobe-only-conf");
+  if (onlyConfCb) {
+    onlyConfCb.addEventListener("change", (e) => {
+      uiState.wardrobeOnlyConflict = e.target.checked;
+      renderSlotsView(ctx);
+    });
+  }
 
   host.querySelector("#wardrobe-pick-icon").addEventListener("click", async () => {
     try {
@@ -520,24 +542,37 @@ function renderSlotWardrobe(ctx, host, slot) {
   }
 }
 
-function renderWardrobeCard(m, slot, exclusiveMode) {
+function renderWardrobeCard(ctx, m, slot, exclusiveMode) {
   const isSoleActive = m.enabled && slot.enabled === 1;
-  const isTopWinner = m.enabled && slot.enabled_keys[0] === m.mod_key;
+  const conf = m.conflict || null;
+  const isOverridden = Boolean(m.enabled && conf && conf.loses_files > 0);
+  const isWinningConflict = Boolean(m.enabled && conf && conf.loses_files === 0 && conf.wins_files > 0);
+  const isCleanActive = Boolean(m.enabled && !conf);
   const multiSlotCount = (m.slots || []).length;
+
+  const partnerNames = conf
+    ? (conf.partners || [])
+        .map((pk) => {
+          const pm = ctx.getMod(pk);
+          return pm ? pm.display_title : pk;
+        })
+        .slice(0, 3)
+        .join("、")
+    : "";
 
   const thumb = m.thumb_url
     ? `<img src="${esc(m.thumb_url)}" loading="lazy" alt="" />`
     : `<div class="mod-thumb-fallback"><span>📦</span><span>${esc(slot.cn)}</span></div>`;
 
   let statusPill = "";
-  if (isSoleActive) {
-    statusPill = `<span class="pill pill-ok">✓ 正在使用</span>`;
-  } else if (m.enabled && isTopWinner) {
-    statusPill = `<span class="pill pill-ok">🏆 当前生效 #${m.priority_rank}</span>`;
-  } else if (m.enabled) {
-    statusPill = `<span class="pill pill-danger">⚡ 被同槽覆盖 #${m.priority_rank}</span>`;
-  } else {
+  if (!m.enabled) {
     statusPill = `<span class="pill pill-cat">未启用</span>`;
+  } else if (isCleanActive) {
+    statusPill = `<span class="pill pill-ok" title="与任何已启用 Mod 均无文件冲突">✓ 正常生效 #${m.priority_rank}</span>`;
+  } else if (isWinningConflict) {
+    statusPill = `<span class="pill pill-ws" title="正在生效，且覆盖了：${esc(partnerNames)}">🏆 生效中 (覆盖${conf.partners.length}项) #${m.priority_rank}</span>`;
+  } else {
+    statusPill = `<span class="pill pill-danger" title="被更高优先级的 Mod 覆盖了 ${conf.loses_files} 个文件：${esc(partnerNames)}">⚡ 被覆盖 (${conf.loses_files}文件) #${m.priority_rank}</span>`;
   }
 
   let actionsHtml = "";
@@ -559,15 +594,15 @@ function renderWardrobeCard(m, slot, exclusiveMode) {
         <input type="checkbox" data-wact="toggle" data-key="${esc(m.mod_key)}" ${m.enabled ? "checked" : ""} />
         <span class="slider"></span>
       </label>
-      ${m.enabled && !isTopWinner
-        ? `<button class="btn btn-blue btn-xs" data-wact="promote" data-key="${esc(m.mod_key)}">⬆ 排最前</button>`
+      ${isOverridden
+        ? `<button class="btn btn-blue btn-xs" data-wact="promote" data-key="${esc(m.mod_key)}" title="提到同槽最前以覆盖冲突对手">⬆ 排最前</button>`
         : ""}
       <button class="btn btn-ghost btn-xs" style="margin-left:auto;" data-wact="inspect" data-key="${esc(m.mod_key)}">详情</button>
     `;
   }
 
   return `
-    <article class="wardrobe-card ${m.enabled ? "is-equipped" : "is-off"} ${isSoleActive ? "is-clean-active" : ""}" data-key="${esc(m.mod_key)}">
+    <article class="wardrobe-card ${m.enabled ? "is-equipped" : "is-off"} ${isCleanActive ? "is-clean-active" : ""}" data-key="${esc(m.mod_key)}">
       <div class="mod-thumb-wrap">
         ${thumb}
         <div class="card-badges-overlay">

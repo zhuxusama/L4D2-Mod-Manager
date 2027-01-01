@@ -304,18 +304,16 @@ class ModManagerService:
             cover_mod = next((x for x in en_list if x["thumb_url"]), None) or next(
                 (x for x in bucket if x["thumb_url"]), None
             )
-            # Check whether enabled mods in this slot clash with each other (or exceed 1 in exclusive slot)
+            # Determine TRUE file-level conflict inside this slot (never false-alarm non-overlapping mods
+            # like "vending machine" vs "bed" in textures, or "character model" vs "character voice"!)
             en_keys_set = {x["mod_key"] for x in en_list}
-            internal_conflict = False
-            if len(en_list) > 1:
-                if sdef.get("exclusive", False):
-                    internal_conflict = True
-                else:
-                    for x in en_list:
-                        c_info = x.get("conflict")
-                        if c_info and any(p in en_keys_set for p in c_info.get("partners", [])):
-                            internal_conflict = True
-                            break
+            conflicting_in_slot = [
+                x["mod_key"]
+                for x in en_list
+                if x.get("conflict")
+                and any(p in en_keys_set for p in x["conflict"].get("partners", []))
+            ]
+            internal_conflict = len(conflicting_in_slot) > 0
 
             icon_file = self.slot_icons_dir / f"{sid}.png"
             official_icon_url = (
@@ -338,6 +336,7 @@ class ModManagerService:
                     "is_custom": bool(sdef.get("is_custom", False)),
                     "total": len(bucket),
                     "enabled": len(en_list),
+                    "conflict_count": len(conflicting_in_slot),
                     "has_conflict": internal_conflict,
                     "official_icon_url": official_icon_url,
                     "cover_url": cover_mod["thumb_url"] if cover_mod else "",
